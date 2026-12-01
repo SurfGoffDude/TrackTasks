@@ -52,11 +52,24 @@ public struct AgentCapabilities: OptionSet, Sendable {
     public static let container = AgentCapabilities(rawValue: 1 << 11)
     /// Takes images with the prompt. Others get a path to the file.
     public static let images = AgentCapabilities(rawValue: 1 << 12)
+    /// Takes `AgentPermissionMode.auto`. Not `.autoModel`, the choice of a model.
+    public static let autoMode = AgentCapabilities(rawValue: 1 << 13)
 }
 
 public enum AgentEvent: Equatable, Sendable {
     case text(String)
     case tool(String)
+    /// About the run itself, not from the model.
+    case notice(String)
+}
+
+public enum AgentPermissionMode: Sendable {
+    /// Everything that isn't pre-approved is asked about.
+    case ask
+    /// Claude's own classifier decides. Only for agents with `.autoMode`.
+    case auto
+    /// No checks at all. Only for agents with `.bypass`.
+    case bypass
 }
 
 /// What the run may touch.
@@ -78,13 +91,16 @@ public struct AgentPermission: Identifiable, Equatable, Sendable {
     public let note: String
     /// What "always allow" would add, e.g. `Bash(npm run build:*)`; empty = not offered.
     public let ruleText: String
+    /// Nothing that changes what will be done is left out of `title`. Not known = false.
+    public let isWhole: Bool
 
-    public init(id: String, tool: String, title: String, note: String = "", ruleText: String = "") {
+    public init(id: String, tool: String, title: String, note: String = "", ruleText: String = "", isWhole: Bool = false) {
         self.id = id
         self.tool = tool
         self.title = title
         self.note = note
         self.ruleText = ruleText
+        self.isWhole = isWhole
     }
 }
 
@@ -100,7 +116,7 @@ public struct AgentRequest: Sendable {
     public var fork: Bool
     /// With `fork`: keep the history only up to this message.
     public var resumeAt: String?
-    public var bypassPermissions: Bool
+    public var permissionMode: AgentPermissionMode
     /// Extra folders the agent may edit outside cwd.
     public var addDirs: [URL]
     public var isolated: Bool
@@ -111,7 +127,7 @@ public struct AgentRequest: Sendable {
     public var images: [Data]
 
     public init(cwd: URL, prompt: String, systemPrompt: String = "", model: String = "", access: AgentAccess,
-                resume: String? = nil, fork: Bool = false, resumeAt: String? = nil, bypassPermissions: Bool = false,
+                resume: String? = nil, fork: Bool = false, resumeAt: String? = nil, permissionMode: AgentPermissionMode = .ask,
                 addDirs: [URL] = [], isolated: Bool = false, remote: AgentRemote? = nil, acp: ACPCommand? = nil, images: [Data] = []) {
         self.cwd = cwd
         self.prompt = prompt
@@ -121,7 +137,7 @@ public struct AgentRequest: Sendable {
         self.resume = resume
         self.fork = fork
         self.resumeAt = resumeAt
-        self.bypassPermissions = bypassPermissions
+        self.permissionMode = permissionMode
         self.addDirs = addDirs
         self.isolated = isolated
         self.remote = remote
@@ -155,6 +171,8 @@ public struct AgentRunResult: Sendable {
     public var stderr = ""
     /// Actual model id, e.g. "claude-sonnet-5-5".
     public var model = ""
+    /// Mode claude really runs in, in its own words; nil = not reported.
+    public var permissionMode: String?
     /// MCP servers and `mcp__*` tools loaded into the session.
     public var mcpServers = 0
     public var mcpTools = 0

@@ -19,8 +19,7 @@ import TrackTasksCore
         try about("true")
         try "1\n".write(to: main.appendingPathComponent("f.txt"), atomically: true, encoding: .utf8)
         try "tasks/\n".write(to: main.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
-        git("init", "-q", "-b", "main")
-        for (k, v) in ["user.name": "t", "user.email": "t@t", "commit.gpgsign": "false"] { git("config", k, v) }
+        git("init", "-q", "-b", "main", TestGit.template)
         git("add", "-A")
         git("commit", "-q", "-m", "base")
     }

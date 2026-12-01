@@ -113,7 +113,7 @@ struct CIFixTests {
     }
 
     @Test func externalGoesByName() {
-        let d = CIFix.Draft(url: url, number: 7, commit: "new", items: [.init(check: check("circle"), log: nil, problem: "HTTP 410: текст GitHub")])
+        let d = CIFix.Draft(url: url, number: 7, commit: "new", items: [.init(check: check("circle"), log: nil, problem: "HTTP 410: текст GitHub")], makeNonce: { "N-1" })
         #expect(!d.hasLogs && d.message([0]).contains("Проверка: circle\nЛога нет.") && !d.message([0]).contains("410"))
         let many = CIFix.Draft(url: url, number: 7, commit: "new", items: (0..<100).map { .init(check: check("c\($0)"), log: nil) })
         #expect(many.message(Set(0..<100)).contains("И ещё упавших проверок: 70"))

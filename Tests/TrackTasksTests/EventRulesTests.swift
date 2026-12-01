@@ -148,8 +148,7 @@ import Testing
     @Test func allowedGoesToTheQueueAsForeignWork() async throws {
         defer { cleanUp() }
         try write()
-        for a in [["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"],
-                  ["config", "commit.gpgsign", "false"], ["add", "-A"], ["commit", "-q", "-m", "base"]] { #expect(Worktrees.git(a, in: main).ok) }
+        for a in [["init", "-q", "-b", "main", TestGit.template], ["add", "-A"], ["commit", "-q", "-m", "base"]] { #expect(Worktrees.git(a, in: main).ok) }
         reread()
         let on = world.mode.enable(main.path, name: "p", typed: "p", .hour, autopilot: true, verify: "true", now: Date().addingTimeInterval(-1))
         #expect(on)
@@ -171,7 +170,7 @@ import Testing
         queue.paused = false
         for _ in 0..<500 where agent.runs.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         let run = try #require(agent.runs.first?.request)
-        #expect(!run.bypassPermissions && !run.prompt.contains("touch") && !(j.worktree?.branch ?? "").contains("touch"))
+        #expect(run.permissionMode == .ask && !run.prompt.contains("touch") && !(j.worktree?.branch ?? "").contains("touch"))
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("pwned").path))
         agent.runs.first?.finish { $0.stopped = true }
         queue.paused = true

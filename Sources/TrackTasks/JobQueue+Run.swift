@@ -6,8 +6,12 @@ extension JobQueue {
 
     static let autoModelKey = "jobsAutoModel"
     static var autoModel: Bool { UserDefaults.standard.object(forKey: autoModelKey) as? Bool ?? true }
+    static let autoModeKey = "jobsAutoMode"
+    /// Read at every launch: a change applies from the next run, also a retry or `--resume`.
+    static var autoMode: Bool { UserDefaults.standard.bool(forKey: autoModeKey) }
 
     func start(_ job: Job) {
+        defer { DevServers.shared.checkIdle() }
         guard let agent = settleAgent(job) else { return }
         if let why = worktreeRefusal(job) { return failStart(job, why) }
         let can = capabilities(job)
@@ -45,18 +49,12 @@ extension JobQueue {
             return launch(job, model: job.model ?? .sonnet, resume: src, fork: true)
         }
         if job.kind == .fix {
-            // Same model as the task (keeps the session's cache); no Haiku run for a fix.
+            // A new session with the task's model; no Haiku run for a fix.
             let m = job.model ?? self.job(job.parentID)?.model ?? fixModel(job)
-            let resume = fixSession(job)
+            // Only the repair of a merge check goes on in the task's session: it isn't a review fix.
+            let resume = job.fixesMergeCheck ? mergeFixSession(job) : nil
             job.resumedParent = resume != nil
             return launch(job, model: m, resume: resume)
-        }
-        // The code run continues the session that wrote the plan (claude keeps sessions per working directory).
-        if PlanFlow.resumesPlanSession(job.planPhase, inMainFolder: job.worktree == nil), job.resumeSession == nil,
-           can.contains(.resume), let sid = job.sessionID {
-            job.resumedParent = true
-            job.log.append("⚙︎ Продолжает сессию плана (--resume \(sid.prefix(8))…)")
-            return launch(job, model: job.model ?? .sonnet, resume: sid)
         }
         // The profile names the model, or the agent has no models the tracker can pick.
         guard job.profileModel.isEmpty, can.contains(.autoModel) else { return launch(job, model: .auto) }
@@ -143,8 +141,14 @@ extension JobQueue {
         guard checkpoint, job.isCodeTask, let w = job.worktree else {
             return run(job, model: model, prompt: override, resume: resume, fork: fork, resumeAt: resumeAt)
         }
-        let sid = resume ?? job.resumeSession
-        checkpointThen(job, w, label: turn ?? Self.turnLabel(job, resumes: sid != nil), resume: sid, resumeAt: resumeAt) { [weak self] in
+        var sid = resume ?? job.resumeSession, point = resumeAt
+        let label = turn ?? Self.turnLabel(job, resumes: sid != nil)
+        // A rollback rewinds the task's conversation; the fix has a session of its own.
+        if job.kind == .fix, resume == nil, let task = self.job(job.parentID) {
+            let here = task.rewind ?? SessionRewind(session: task.sessionID, point: nil)
+            (sid, point) = (here.session, here.point)
+        }
+        checkpointThen(job, w, label: label, resume: sid, resumeAt: point) { [weak self] in
             self?.run(job, model: model, prompt: override, resume: resume, fork: fork, resumeAt: resumeAt)
         }
     }
@@ -177,13 +181,14 @@ extension JobQueue {
             case .failure(let e): return failStart(job, e.message)
             }
         }
+        let readsDiff = job.kind == .review || job.kind == .fix
         let p: any AgentRun
         if box {
             // Never the host instead.
             guard let docker, let w = job.worktree else { return failStart(job, "executor: docker — Docker не настроен") }
             p = DockerAgentRun(.init(host: docker, worktree: w, taskFile: job.taskPath.map { URL(fileURLWithPath: $0).lastPathComponent },
                                      returnsTask: job.kind != .review,
-                                     reviewBase: job.kind == .review && !job.baseCommit.isEmpty ? job.baseCommit : nil))
+                                     reviewBase: readsDiff && !job.baseCommit.isEmpty ? job.baseCommit : nil))
         } else { p = agent.makeRun() }
         if let p = p as? any RemoteAgentRun { watchRemote(job, p) }
         if let p = p as? any ACPFeaturesRun {
@@ -214,6 +219,9 @@ extension JobQueue {
             case .tool(let t):
                 job.log.append("⚙︎ " + t)
                 job.lastLine = t
+            case .notice(let t):
+                job.log.append(t)
+                job.lastLine = t
             }
         }
         p.onExit = { [weak self, weak job] s in
@@ -229,6 +237,11 @@ extension JobQueue {
         job.outlivedNoted = false
         if bypass { danger(job, "полный доступ (--dangerously-skip-permissions)") }
         let planning = job.planPhase == .planning
+        let mode = AutoModePolicy.mode(.init(
+            enabled: autoModeEnabled(), agentHasAutoMode: can.contains(.autoMode), codeLane: isCode, ownWorktree: job.worktree != nil,
+            planning: planning, review: job.kind == .review || job.guardsReview, foreign: isForeign(job),
+            elsewhere: box || remote != nil, fullAccess: bypass))
+        if mode == .auto { job.log.append("⚙︎ Auto mode") }
         var prompt = override ?? job.prompt
         var system = job.systemPrompt
         if planning {
@@ -247,7 +260,7 @@ extension JobQueue {
             // Of a handover exactly the shown text goes.
             if !handoff { prompt = inside(prompt) }
             system = inside(system) + Self.containerSystem
-            if job.kind == .review {
+            if readsDiff {
                 prompt += "\n\nИстории git здесь нет: изменения задачи (вместо git diff) лежат в файле \(ContainerSpec.workspace)/\(DockerAgentRun.reviewDiff)."
             }
         } else if let w = job.worktree {
@@ -303,7 +316,7 @@ extension JobQueue {
             resume: resumeID,
             fork: fork && resumeID != nil && resume != nil,
             resumeAt: fork && resumeID != nil && resume != nil ? resumeAt : nil,
-            bypassPermissions: bypass,
+            permissionMode: mode,
             addDirs: addDirs,
             isolated: can.contains(.isolation) && ClaudeOptions.isolateBackground,
             remote: remote,
@@ -520,10 +533,10 @@ extension JobQueue {
         if let limit = s.limit, s.failed { return limitRefused(job, s, limit) }
         if job.resumedParent {
             job.resumedParent = false
-            // The task's session may be missing or not resumable here (other cwd/settings):
-            // nothing was done yet, so start the fix as a new session instead of failing.
+            // The session may be missing or not resumable here (other cwd/settings):
+            // nothing was done yet, so start a new one instead of failing.
             if s.failed, s.turns == 0, !s.cannotStart {
-                job.log.append("⚙︎ Сессию задачи продолжить не удалось (\(s.errorText.prefix(200))) — новая сессия")
+                job.log.append("⚙︎ Сессию продолжить не удалось (\(s.errorText.prefix(200))) — новая сессия")
                 job.sessionID = nil
                 launch(job, model: job.model ?? .sonnet, checkpoint: false)
                 return
@@ -548,6 +561,7 @@ extension JobQueue {
     }
 
     func finish(_ job: Job, _ state: Job.State) {
+        defer { DevServers.shared.checkIdle() }
         let task = group(job)
         let parts = job.isCodeTask ? commitParts(of: task, after: job, state) : (changed: false, failed: false, error: nil)
         var branchChanged = parts.changed
@@ -563,14 +577,14 @@ extension JobQueue {
                 }
                 if !r.ok {
                     commitError = r.message
-                    (job.kind == .reply ? owner : job).worktreeNote = "Не удалось закоммитить: \(r.message)"
+                    (job.kind == .reply ? owner : job).worktreeNote = "\(Self.commitFailed): \(r.message)"
                 } else if r.out == "nothing" {
                     if job.kind == .runTask && !job.committed {
                         // The session lives in this folder: it stays while another repository of the task has work.
                         if parts.failed || job.parts.contains(where: \.committed) || !job.handoffs.isEmpty {
-                            job.worktreeNote = "Код не изменился"
+                            job.worktreeNote = Self.nothingChanged
                         } else {
-                            job.worktreeNote = "Код не изменился — worktree удалён"
+                            job.worktreeNote = Self.nothingChanged + " — worktree удалён"
                             Terminals.shared.closeAll(job.id)
                             // A pipeline may repeat the step: the same folder and branch, so only after they are gone.
                             job.worktreeBusy = job.pipeline != nil
@@ -642,7 +656,7 @@ extension JobQueue {
                 }
             } else if !job.resolvesMerge { parent.reviewFixed = true }
             // Repaired code was not reviewed.
-            if job.fixesMergeCheck || job.resolvesMerge, onAutopilot(parent) {
+            if job.fixesMergeCheck || job.resolvesMerge, onAutopilot(parent) || ledErrandJob(parent) {
                 parent.verdict = nil
                 parent.reviewFixed = false
             }

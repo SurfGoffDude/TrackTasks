@@ -4,6 +4,7 @@ import TrackTasksCore
 
 struct ChatMessageRow: View {
     let message: ClaudeSession.Message
+    let session: ClaudeSession
     /// Set for the last request, outside of an answer.
     var onRepeat: (() -> Void)?
     var onEdit: (() -> Void)?
@@ -14,14 +15,22 @@ struct ChatMessageRow: View {
         switch message.role {
         case .user:
             VStack(alignment: .trailing, spacing: 4) {
-                HStack {
+                if let a = message.attachments {
+                    ChatAttachmentList(attachments: a, session: session)
+                        .defaultScrollAnchor(.trailing)
+                }
+                if let f = message.refs {
+                    ChatFileList(files: f, session: session)
+                        .defaultScrollAnchor(.trailing)
+                }
+                if !message.text.isEmpty { HStack {
                     Spacer(minLength: 40)
                     Text(message.text)
                         .textSelection(.enabled)
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .glassEffect(.regular.tint(.accentColor.opacity(0.35)), in: .rect(cornerRadius: 14))
                         .contextMenu { actions }
-                }
+                } }
                 if onRepeat != nil {
                     HStack(spacing: 10) { actions }
                         .buttonStyle(.plain)
@@ -63,7 +72,11 @@ struct ChatMessageRow: View {
                 .textSelection(.enabled)
                 .contextMenu { copy }
         case .info:
-            if message.local == true {
+            if let files = message.files {
+                FilesResultCard(result: files, session: session)
+            } else if let tasks = message.tasks {
+                FilesChatTasksCard(paths: tasks, session: session)
+            } else if message.local == true {
                 MarkdownView(text: message.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(.secondary)

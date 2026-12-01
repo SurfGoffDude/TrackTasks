@@ -86,13 +86,15 @@ extension JobQueue {
         guard mode.isOn(job.cwd.path, now: now) else { return false }
         let folders = folders(job)
         if action == .merge, folders.count > 1 { return false }
-        let facts = DangerMode.JobFacts(editsCode: job.isCodeTask, resolvesConflicts: job.resolvesMerge, foreign: isForeign(job), scheduled: isScheduled(job))
+        let facts = DangerMode.JobFacts(editsCode: job.isCodeTask, resolvesConflicts: job.resolvesMerge, foreign: isForeign(job),
+                                           // Only merging looks at it: no reading the task file for the rest.
+                                           scheduled: action == .merge && isScheduled(job))
         // The job changes all of them: the mode must be on in each.
         return folders.allSatisfy { mode.allows(action, facts, project: $0.path, now: now) }
     }
 
     /// Outside text in the task, its parent or fork source; a task file that can't be read counts too.
-    private func isForeign(_ job: Job) -> Bool { hasForeignSource(job) || hasForeignLog(job) }
+    func isForeign(_ job: Job) -> Bool { hasForeignSource(job) || hasForeignLog(job) }
 
     private func hasForeignLog(_ job: Job) -> Bool {
         // Other repositories of a task share its session.
@@ -103,8 +105,8 @@ extension JobQueue {
         if job.foreignSource { return true }
         // Conflicts in the main folder belong to no task.
         if let path = job.taskPath {
-            guard let t = Codec.task(at: URL(fileURLWithPath: path)) else { return true }
-            if !t.source.isEmpty { return true }
+            guard let t = TaskFileFlags.of(path) else { return true }
+            if t.foreign { return true }
         }
         return self.job(job.parentID)?.foreignSource == true || self.job(job.forkOf)?.foreignSource == true
     }
@@ -112,7 +114,7 @@ extension JobQueue {
     /// Work of a schedule: the task, its follow-ups and forks.
     func isScheduled(_ job: Job) -> Bool {
         if job.scheduled || self.job(job.parentID)?.scheduled == true || self.job(job.forkOf)?.scheduled == true { return true }
-        return job.taskPath.flatMap { Codec.task(at: URL(fileURLWithPath: $0)) }.map { !$0.automation.isEmpty } ?? false
+        return job.taskPath.flatMap(TaskFileFlags.of)?.scheduled ?? false
     }
 
     /// Fixed when the job is queued, like `foreignSource`; an earlier job of the same task counts too.
@@ -240,5 +242,29 @@ extension JobQueue {
             cancel(j)
         }
         save()
+    }
+}
+
+/// `source:` and `automation:` of a task file, reparsed only when the file changes.
+/// The queue asks for every pending job on each render of each row: parsing the file each time hung the UI.
+@MainActor
+enum TaskFileFlags {
+    struct Flags: Equatable { let foreign: Bool, scheduled: Bool }
+    /// Nanosecond mtime, size and inode: an edit or an atomic rewrite changes at least one of them.
+    private struct Stamp: Equatable { let sec: Int, nsec: Int, size: Int64, inode: UInt64 }
+    private static var cache: [String: (stamp: Stamp, flags: Flags)] = [:]
+
+    /// nil — the file can't be read.
+    static func of(_ path: String) -> Flags? {
+        // A bare stat: FileManager's attributes cost ten times more and this runs hundreds of thousands of times.
+        var s = stat()
+        guard stat(path, &s) == 0 else { cache[path] = nil; return nil }
+        let stamp = Stamp(sec: s.st_mtimespec.tv_sec, nsec: s.st_mtimespec.tv_nsec, size: Int64(s.st_size), inode: UInt64(s.st_ino))
+        if let e = cache[path], e.stamp == stamp { return e.flags }
+        guard let t = Codec.task(at: URL(fileURLWithPath: path)) else { cache[path] = nil; return nil }
+        let flags = Flags(foreign: !t.source.isEmpty, scheduled: !t.automation.isEmpty)
+        if cache.count > 2000 { cache.removeAll() }
+        cache[path] = (stamp, flags)
+        return flags
     }
 }

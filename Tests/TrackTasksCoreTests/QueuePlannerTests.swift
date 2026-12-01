@@ -39,6 +39,20 @@ struct QueuePlannerTests {
         #expect(d[jobs[0].id] == nil)
     }
 
+    @Test func frozenTakesNoSlotAndNoFolder() {
+        var f = job("f", cwd: "/p"); f.isFrozen = true
+        f.files = ["a.swift"]
+        var b = job("b", cwd: "/p"); b.files = ["a.swift"]
+        let c = job("c", depends: [f])
+        let d = QueuePlanner.decide(jobs: [f, b, c], settings: settings(limit: 1))
+        #expect(d[f.id] == .wait(.frozenTask) && d[b.id] == .start && d[c.id] == .wait(.dependencies(["f"])))
+        #expect(QueuePlanner.WaitReason.frozenTask.text == "заморожена")
+        f.isFrozen = false
+        #expect(QueuePlanner.decide(jobs: [f], settings: settings())[f.id] == .start)
+        f.isFrozen = true; f.state = .running
+        #expect(QueuePlanner.decide(jobs: [f], settings: settings())[f.id] == nil)
+    }
+
     @Test func questionsHoldOnlyDependents() {
         var a = job("a", .done); a.awaitsAnswers = true
         let b = job("b", depends: [a]), c = job("c")

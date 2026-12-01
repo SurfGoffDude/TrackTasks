@@ -105,14 +105,6 @@ struct PlanTests {
         #expect(F.rework(.awaiting, comment: "x")?.phase == .planning)
     }
 
-    @Test func approvedRunContinuesPlanSession() {
-        #expect(F.resumesPlanSession(.approved, inMainFolder: true))
-        #expect(!F.resumesPlanSession(.approved, inMainFolder: false))
-        #expect(!F.resumesPlanSession(.planning, inMainFolder: true))
-        #expect(!F.resumesPlanSession(.awaiting, inMainFolder: true))
-        #expect(!F.resumesPlanSession(nil, inMainFolder: true))
-    }
-
     @Test func afterRunChecks() {
         #expect(F.afterRun(hasPlan: true, before: "a", after: "a", unreliable: false) == .awaitApproval)
         // Baseline missing is an error, not a skipped check.

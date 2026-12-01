@@ -5,7 +5,7 @@ public enum JobAction: String, CaseIterable, Sendable, Identifiable {
     case stop, approveScripts, approveTaskCheck, recheckMain, retry, startDespiteFiles, startDespiteDirty, runInMain
     case merge, mergeAll, stopMerge, resolveConflict, fixCheck, resolveMain, fixReview, pullBase, pullRequest, returnAutopilot
     case diff, review, fork, handoff, resumeTerminal, resumeExternal, terminal, terminalExternal, server, checkpoints
-    case diffTerminal, commit, snapshot, openProject, discard
+    case diffTerminal, commit, snapshot, openProject, discard, lead
     public var id: String { rawValue }
 
     public enum Place: Equatable, Sendable { case visible, work, changes, task, danger }
@@ -15,7 +15,7 @@ public enum JobAction: String, CaseIterable, Sendable, Identifiable {
         switch self {
         case .stop, .approveScripts, .approveTaskCheck, .recheckMain, .retry, .startDespiteFiles, .startDespiteDirty, .runInMain, .merge, .mergeAll, .stopMerge,
              .resolveConflict, .fixCheck, .resolveMain, .fixReview, .pullBase, .pullRequest, .returnAutopilot, .diff: .visible
-        case .review, .fork, .handoff, .resumeTerminal, .resumeExternal, .terminal, .terminalExternal, .server, .checkpoints: .work
+        case .review, .fork, .handoff, .resumeTerminal, .resumeExternal, .terminal, .terminalExternal, .server, .checkpoints, .lead: .work
         case .diffTerminal, .commit: .changes
         case .snapshot, .openProject: .task
         case .discard: .danger

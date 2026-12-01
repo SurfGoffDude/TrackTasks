@@ -8,7 +8,25 @@ private struct ClaudePermission {
     let suggestions: [Any]
 
     func shown(id: String, note: String) -> AgentPermission {
-        AgentPermission(id: id, tool: tool, title: title, note: note, ruleText: ruleText)
+        AgentPermission(id: id, tool: tool, title: title, note: note, ruleText: ruleText, isWhole: isWhole)
+    }
+
+    /// Only fields that can't change the command or the path. The text written to a file isn't shown, as before.
+    private var isWhole: Bool {
+        let known: Set<String>
+        switch tool {
+        case "Bash":
+            known = ["command", "description", "timeout", "run_in_background"]
+            guard input["command"] is String else { return false }
+        case "Read", "Write", "Edit", "MultiEdit":
+            known = ["file_path", "offset", "limit", "pages", "content", "old_string", "new_string", "replace_all", "edits"]
+            guard input["file_path"] is String else { return false }
+        case "NotebookEdit":
+            known = ["notebook_path", "new_source", "cell_id", "cell_type", "edit_mode"]
+            guard input["notebook_path"] is String else { return false }
+        default: return false
+        }
+        return known.isSuperset(of: input.keys)
     }
 
     /// Main line shown to the user: the command, the file, or the tool name.
@@ -59,6 +77,8 @@ final class ClaudeStream {
     /// The same calls as `.tool` of `onEvent`, with their results.
     var onTool: ((ClaudeToolEvent) -> Void)?
     var onContext: ((ClaudeContext) -> Void)?
+    /// Text pieces of the model's own answer (`stream_event`, only when run with partial messages).
+    var onDelta: ((String) -> Void)?
     /// Last message of the model itself (not of a subagent): where a branch of the session may start.
     private(set) var point: String?
     private var context: ClaudeContext?
@@ -84,11 +104,33 @@ final class ClaudeStream {
     /// Source of a fork: its id may come before (or instead of) the new one and isn't ours.
     private let forkSource: String?
     private let cwd: String
+    private let permissionMode: AgentPermissionMode
     /// Unanswered permission requests by id.
     private var asked: [String: ClaudePermission] = [:]
 
-    init(resume: String? = nil, fork: Bool = false, cwd: String = "/") {
+    /// A call of the app's function that isn't answered yet.
+    private struct ChannelCall {
+        /// JSON-RPC id as text, nil for a notification.
+        var id: String?
+        var work: Task<Void, Never>
+        var limit: Task<Void, Never>
+    }
+    private let channel: ChiefChannel?
+    private var channelOpen: Bool
+    /// The protocol version is agreed on.
+    private var channelReady = false
+    private var channelRefused = false
+    /// By id of the control request.
+    private var calls: [String: ChannelCall] = [:]
+    /// `result` came while calls were running.
+    private var resultWaits = false
+
+    init(resume: String? = nil, fork: Bool = false, cwd: String = "/", permissionMode: AgentPermissionMode = .ask,
+         channel: ChiefChannel? = nil) {
+        self.channel = channel
+        channelOpen = channel != nil
         self.cwd = cwd
+        self.permissionMode = permissionMode
         forkSource = fork ? resume : nil
         stats = AgentRunResult(sessionID: fork ? nil : resume)
     }
@@ -96,7 +138,7 @@ final class ClaudeStream {
     /// First messages of a run.
     nonisolated static func opening(prompt: String, images: [Data] = []) -> [[String: Any]] {
         let blocks: [[String: Any]] = images.map {
-            ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": $0.base64EncodedString()]]
+            ["type": "image", "source": ["type": "base64", "media_type": ChatAttachment.mediaType($0) ?? "image/png", "data": $0.base64EncodedString()]]
         }
         let content: Any = images.isEmpty ? prompt : blocks + [["type": "text", "text": prompt]]
         return [["type": "control_request", "request_id": "init", "request": ["subtype": "initialize"]],
@@ -138,10 +180,23 @@ final class ClaudeStream {
         case "system":
             if obj["subtype"] as? String == "init" {
                 if let m = obj["model"] as? String { stats.model = m }
+                // Claude may repeat `init` in one run.
+                if let mode = obj["permissionMode"] as? String, mode != stats.permissionMode {
+                    stats.permissionMode = mode
+                    if permissionMode == .auto, mode != "auto" {
+                        onEvent?(.notice("Auto mode недоступен, работает режим «\(mode)»"))
+                    }
+                }
                 let servers = (obj["mcp_servers"] as? [Any])?.count ?? 0
                 let mcpTools = (obj["tools"] as? [String])?.filter { $0.hasPrefix("mcp__") }.count ?? 0
                 stats.mcpServers = servers
                 stats.mcpTools = mcpTools
+                if channel != nil {
+                    let ours = (obj["mcp_servers"] as? [[String: Any]])?.first { $0["name"] as? String == ChiefChannel.server }
+                    let status = ours?["status"] as? String ?? "нет в списке"
+                    // `pending` is judged at the end of the turn.
+                    if status != "connected", status != "pending" { refuseChannel("состояние: \(status)") }
+                }
             }
         case "assistant":
             guard let msg = obj["message"] as? [String: Any],
@@ -169,6 +224,13 @@ final class ClaudeStream {
                 default: break
                 }
             }
+        case "stream_event":
+            // Subagents' text isn't shown in the chat.
+            guard !(obj["parent_tool_use_id"] is String), let e = obj["event"] as? [String: Any],
+                  e["type"] as? String == "content_block_delta",
+                  let d = e["delta"] as? [String: Any], d["type"] as? String == "text_delta",
+                  let t = d["text"] as? String, !t.isEmpty else { return }
+            onDelta?(t)
         case "user":
             guard let onTool, let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return }
             for c in content where c["type"] as? String == "tool_result" {
@@ -183,7 +245,8 @@ final class ClaudeStream {
                 onContext?(c)
             }
             // One prompt per process: closing stdin lets claude exit.
-            onResult?()
+            if calls.isEmpty { onResult?() } else { resultWaits = true }
+            if channel != nil, !channelReady, (obj["is_error"] as? Bool) != true { refuseChannel("claude не подключился к нему") }
             stats.gotResult = true
             stats.isError = (obj["is_error"] as? Bool) == true
             stats.resultText = obj["result"] as? String ?? ""
@@ -208,10 +271,15 @@ final class ClaudeStream {
                 asked[rid] = raw
                 let r = raw.shown(id: rid, note: req["description"] as? String ?? "")
                 onPermission?(r)
+            } else if req["subtype"] as? String == "mcp_message", channelOpen, let channel,
+                      req["server_name"] as? String == ChiefChannel.server {
+                call(channel, rid, req["message"])
             } else {
                 onSend?(["type": "control_response",
                       "response": ["subtype": "error", "request_id": rid, "error": "unsupported"]])
             }
+        case "control_cancel_request":
+            if let rid = obj["request_id"] as? String { drop(rid) }
         case "rate_limit_event":
             guard let info = obj["rate_limit_info"] as? [String: Any] else { return }
             // A subagent may be refused while the turn goes on.
@@ -219,6 +287,70 @@ final class ClaudeStream {
             onLimits?(info)
         default: break
         }
+    }
+
+    // MARK: The app's channel
+
+    private func call(_ channel: ChiefChannel, _ rid: String, _ message: Any?) {
+        guard calls[rid] == nil else { return }
+        let m = message as? [String: Any]
+        let data = m.flatMap { try? JSONSerialization.data(withJSONObject: $0) } ?? Data()
+        if m?["method"] as? String == "notifications/cancelled",
+           let id = (m?["params"] as? [String: Any])?["requestId"], let old = calls.first(where: { $0.value.id == "\(id)" }) {
+            drop(old.key)
+        }
+        let ready = channelReady
+        let work = Task { [weak self] in
+            let r = await channel.handle(data, ready: ready)
+            self?.reply(rid, r)
+        }
+        let limit = Task { [weak self] in
+            try? await Task.sleep(for: channel.timeout)
+            guard !Task.isCancelled else { return }
+            self?.reply(rid, ChiefChannel.Reply(response: channel.timedOut(data)))
+        }
+        calls[rid] = ChannelCall(id: m?["id"].map { "\($0)" }, work: work, limit: limit)
+    }
+
+    private func reply(_ rid: String, _ r: ChiefChannel.Reply) {
+        // Cancelled, timed out or stopped meanwhile.
+        guard calls[rid] != nil else { return }
+        if r.ready { channelReady = true }
+        if let v = r.refused {
+            refuseChannel("claude просит версию протокола «\(v)», приложение знает \(ChiefChannel.versions.joined(separator: ", ")). Обнови TrackTasks")
+        }
+        // A notification has no answer of its own, but claude waits for one to its control request.
+        let answer = r.response.flatMap { try? JSONSerialization.jsonObject(with: $0) }
+            ?? ["jsonrpc": "2.0", "id": 0, "result": [String: Any]()] as [String: Any]
+        onSend?(["type": "control_response",
+                 "response": ["subtype": "success", "request_id": rid, "response": ["mcp_response": answer]]])
+        drop(rid)
+    }
+
+    /// Stops a call; its answer, if it still comes, is thrown away.
+    private func drop(_ rid: String) {
+        guard let c = calls.removeValue(forKey: rid) else { return }
+        c.work.cancel()
+        c.limit.cancel()
+        if calls.isEmpty, resultWaits {
+            resultWaits = false
+            onResult?()
+        }
+    }
+
+    /// The run is over or stopped: no more calls, unfinished ones are dropped.
+    func closeChannel() {
+        guard channelOpen else { return }
+        channelOpen = false
+        resultWaits = false
+        for rid in Array(calls.keys) { drop(rid) }
+    }
+
+    /// Once per run: claude tries to connect several times.
+    private func refuseChannel(_ why: String) {
+        guard !channelRefused else { return }
+        channelRefused = true
+        onEvent?(.notice("Инструменты приложения недоступны: \(why)."))
     }
 
     private func answered(_ msg: [String: Any], model: String, uuid: String?) {

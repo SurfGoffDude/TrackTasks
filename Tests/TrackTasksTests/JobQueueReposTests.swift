@@ -17,8 +17,7 @@ import TrackTasksCore
 
     private func repo(_ d: URL) throws {
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        git("init", "-q", "-b", "main", at: d)
-        for (k, v) in ["user.name": "t", "user.email": "t@t", "commit.gpgsign": "false"] { git("config", k, v, at: d) }
+        git("init", "-q", "-b", "main", TestGit.template, at: d)
         try write("1\n", d, "f.txt")
         git("add", "-A", at: d)
         git("commit", "-q", "-m", "base", at: d)

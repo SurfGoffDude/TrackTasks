@@ -122,15 +122,11 @@ struct SessionsView: View {
                 pid = SessionProject.find(cwd: s.cwd, projects: paths, worktreesRoot: wtRoot)
                 byCwd[s.cwd] = .some(pid)
             }
-            let project = pid.flatMap { projects[$0] }
-            func task(_ path: String?) -> TaskItem? { path.flatMap { project?.task(path: $0) } }
-            let manual = task(links[s.id])
-            let linked = manual ?? task(jobTask[s.id])
-                ?? s.taskFile.flatMap { f in project?.task(path: f) }
+            let bound = SessionBinding.resolve(s, project: pid.flatMap { projects[$0] }, manual: links, queue: jobTask)
             let sources = SessionSource.of(entrypoints: s.entrypoints, known: known.contains(s.id),
                                            chat: chats.contains(s.id),
                                            inWorktree: SessionSource.isInWorktree(cwd: s.cwd, root: wtRoot))
-            return .init(session: s, sources: sources, project: project, task: linked, manual: manual != nil,
+            return .init(session: s, sources: sources, project: bound.project, task: bound.task, manual: bound.manual,
                          busy: busy.contains(s.id), canResume: browser.folders.contains(s.cwd),
                          forkParent: (forkParent[s.id] ?? jobParent[s.id]).map { ($0, titles[$0] ?? String($0.prefix(8)) + "…") },
                          forks: forkCount[s.id] ?? 0)
@@ -206,9 +202,11 @@ struct SessionRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                if let p = row.project { SessionExportMessage(project: p, scope: .session(s.id)) }
             }
             Spacer(minLength: 0)
             linkMenu
+            if let p = row.project { ForceSaveButton(project: p, scope: .session(s.id), iconOnly: true) }
             Button { fork() } label: { Image(systemName: "arrow.triangle.branch") }
                 .buttonStyle(.glass)
                 .disabled(!row.canResume || row.busy)

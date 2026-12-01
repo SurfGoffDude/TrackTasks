@@ -4,11 +4,14 @@ import TrackTasksCore
 /// One board across all projects: what's in progress, what's important, what waits for you.
 struct TodayView: View {
     @Environment(Store.self) private var store
+    @State private var keep: String?
 
     var body: some View {
         let doing = store.doingTasks
         let high = store.highTasks
         let needsYou = store.jobs.waitingForYou
+        let asks = store.jobs.asks(needsYou)
+        let main = JobQueue.prominentAsk(asks, keeping: keep)
         let running = store.jobs.jobs.filter { $0.isActive && $0.parentID == nil && !$0.awaitingPlan && store.jobs.pipelineHold($0) == nil }
 
         ScrollView {
@@ -33,8 +36,7 @@ struct TodayView: View {
                             }
                             ForEach(group, id: \.job.id) { w in
                                 jobRow(w.job, w.guide)
-                                JobQuestionsCard(job: w.job)
-                                PlanApprovalCard(job: w.job, showPlan: false, prominent: w.guide.card == .plan)
+                                ForEach(asks.filter { $0.card === w.job }) { AskCard(ask: $0, main: main, showPlan: false) }
                             }
                         }
                     }
@@ -58,6 +60,7 @@ struct TodayView: View {
             .padding(28)
         }
         .background(Backdrop(tint: .blue))
+        .onChange(of: JobQueue.prominentAsk(asks, keeping: keep), initial: true) { _, m in keep = m }
         .navigationTitle("Сегодня")
     }
 
@@ -86,6 +89,7 @@ struct TodayView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(t.title).lineLimit(2)
                     Text(p.displayName).font(.caption).foregroundStyle(.secondary)
+                    if t.isFrozen { FrozenBadge() }
                 }
                 Spacer(minLength: 0)
                 if let j = store.jobs.job(forTask: t.id) {
@@ -96,6 +100,7 @@ struct TodayView: View {
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.primary.opacity(0.04), in: .rect(cornerRadius: 10))
+            .frozenLook(t.isFrozen, radius: 10)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

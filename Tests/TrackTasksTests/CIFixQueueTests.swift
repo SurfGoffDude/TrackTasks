@@ -20,8 +20,7 @@ import TrackTasksCore
         try FileManager.default.createDirectory(at: task.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("---\ntitle: \"x\"\nstatus: done\n---\n\nтекст\n".utf8).write(to: task)
         try Data("old\n".utf8).write(to: main.appendingPathComponent("a.txt"))
-        for a in [["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"],
-                  ["config", "commit.gpgsign", "false"], ["add", "-A"], ["commit", "-q", "-m", "base"],
+        for a in [["init", "-q", "-b", "main", TestGit.template], ["add", "-A"], ["commit", "-q", "-m", "base"],
                   ["init", "-q", "--bare", bare.path], ["remote", "add", "origin", bare.path],
                   ["worktree", "add", "-q", "-b", "tracktasks/x", wt.path]] { git(a) }
         try commit("new\n")
@@ -104,7 +103,7 @@ import TrackTasksCore
         #expect(await q.sendCIFix(j, d, chosen: [0, 1]) == nil)
         try await wait { a.runs.first?.request != nil }
         let r = try #require(a.runs.first?.request)
-        #expect(r.resume == "s1" && !r.bypassPermissions && r.prompt.contains(q.ciFixText(j, d, chosen: [0, 1])))
+        #expect(r.resume == "s1" && r.permissionMode == .ask && r.prompt.contains(q.ciFixText(j, d, chosen: [0, 1])))
         // A second one meanwhile doesn't go.
         #expect(await q.sendCIFix(j, d, chosen: [0]) != nil)
         let reply = try #require(q.jobs.first { $0.kind == .reply })

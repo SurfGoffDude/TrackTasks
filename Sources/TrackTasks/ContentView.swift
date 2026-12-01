@@ -2,20 +2,34 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(Store.self) private var store
+    @Environment(FilesStore.self) private var files
     @Environment(\.openWindow) private var openWindow
+
+    private var searchPrompt: String {
+        switch store.mode {
+        case .work: "Поиск проектов"
+        case .files: "Поиск папок"
+        case .personal: "Поиск напоминаний"
+        }
+    }
 
     var body: some View {
         @Bindable var store = store
+        @Bindable var files = files
         NavigationSplitView {
             Group {
-                if store.mode == .personal { PersonalSidebar() } else { SidebarView() }
+                switch store.mode {
+                case .work: SidebarView()
+                case .files: FilesSidebar()
+                case .personal: PersonalSidebar()
+                }
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 340)
         } detail: {
-            if store.mode == .personal {
-                PersonalDetail()
-            } else {
-                workDetail
+            switch store.mode {
+            case .work: workDetail
+            case .files: FilesDetail().filesChat()
+            case .personal: PersonalDetail()
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -27,8 +41,21 @@ struct ContentView: View {
         .onAppear {
             let open = openWindow
             store.openMainWindow = { open(id: "main") }
+            store.filesChatRunning = { [files] in files.chatRunning }
+            store.filesQueue = { [files] in files.queue }
+            SessionExporter.shared.load = SessionExporter.live(store: store)
+            let auto = SessionAutoExport.shared
+            auto.project = { p in store.project(p).map { ($0.url, $0.displayName) } }
+            auto.projectOf = { SessionProject.find(cwd: $0, projects: store.projects.map(\.id), worktreesRoot: store.jobs.worktreesRoot.path) }
+            auto.watching = { SessionBrowser.shared.watchForExport($0) }
+            store.jobs.sessionsWanted = { auto.wants($0.projectID) }
+            store.jobs.saveSessions = { job in
+                await auto.flush(project: job.projectID, task: job.taskPath.map { ($0 as NSString).lastPathComponent })
+            }
+            auto.attached()
         }
-        .searchable(text: $store.search, placement: .sidebar, prompt: store.mode == .personal ? "Поиск напоминаний" : "Поиск проектов")
+        .sessionExportDialog()
+        .searchable(text: store.mode == .files ? $files.search : $store.search, placement: .sidebar, prompt: searchPrompt)
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 ModeSwitcher()
@@ -41,6 +68,7 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             store.refreshMetaIfStale()
+            if store.mode == .files { files.reload() }
             store.jobs.refreshPRs()
         }
         .sheet(isPresented: $store.showQuickAdd) {

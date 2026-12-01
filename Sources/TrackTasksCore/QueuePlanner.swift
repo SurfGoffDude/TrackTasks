@@ -29,6 +29,8 @@ public enum QueuePlanner {
         public var awaitsMerge: Bool
         /// Finished (or planned) with questions of the agent that aren't closed.
         public var awaitsAnswers = false
+        /// Its task is frozen by the person: not started, takes no slot and no folder.
+        public var isFrozen = false
         /// Must run in the main folder (fix of a main-folder task).
         public var mustUseMain: Bool
         /// Worktree creation failed before (no git / no commits).
@@ -114,6 +116,8 @@ public enum QueuePlanner {
         public var paused: Bool
         /// Weekly-limit guard message; non-nil holds the jobs whose agent spends that limit.
         public var hold: String?
+        /// Power or heat holds new starts (`PowerPolicy`); independent of `hold`. Running jobs go on.
+        public var powerHold: String?
         public var worktreesEnabled: Bool
         /// Snapshot of uncommitted code files per project folder, collected in the background before
         /// `decide` (see `dirtyCandidates`). Folders missing here (or nil, for `waitReason`) fall back to
@@ -145,7 +149,11 @@ public enum QueuePlanner {
 
     public enum WaitReason: Sendable, Equatable {
         case paused
+        /// The task has `frozen: true`.
+        case frozenTask
         case limitHold(String)
+        /// Power or heat holds new starts; `limit` — the limit guard that holds this job too.
+        case powerHold(String, limit: String?)
         /// Stopped by the five-hour limit; continues its session after the reset.
         case limitReset(Date)
         /// Previous wave still running: priority, finished and total jobs of that wave, other active deps.
@@ -177,8 +185,10 @@ public enum QueuePlanner {
         public var text: String {
             func titles(_ t: [String]) -> String { t.map { "«\($0)»" }.joined(separator: ", ") }
             switch self {
+            case .frozenTask: return "заморожена"
             case .paused: return "очередь на паузе"
             case .limitHold(let h): return h
+            case .powerHold(let p, let l): return l.map { p + "; " + $0 } ?? p
             case .limitReset(let d): return "лимит 5 часов исчерпан: продолжу ту же сессию после сброса в \(LimitWait.clock(d))"
             case .wave(let p, let done, let total, let others):
                 var s = "ждёт волну \(p) (\(done) из \(total))"
@@ -279,7 +289,7 @@ public enum QueuePlanner {
         // Only jobs that could start now (no unfinished dependency) compete for slots.
         var byID: [UUID: Int] = [:]
         for (i, j) in jobs.enumerated() where byID[j.id] == nil { byID[j.id] = i }
-        let ready = pending.filter { i in !jobs[i].depends.contains { d in byID[d].map { jobs[$0].isActive } ?? false } }
+        let ready = pending.filter { i in !jobs[i].isFrozen && !jobs[i].depends.contains { d in byID[d].map { jobs[$0].isActive } ?? false } }
         var crowded = false
         for lane in [Lane.code, .light] {
             let waiting = ready.filter { jobs[$0].lane == lane }.count
@@ -319,12 +329,12 @@ public enum QueuePlanner {
     /// runs or waits in the main folder; `alwaysWorktree` jobs — even when it is free (and to learn whether the
     /// folder has commits). A superset of what `decide` asks for; empty = no git needed.
     public static func dirtyCandidates(jobs: [Job], settings s: Settings) -> Set<String> {
-        guard !s.paused else { return [] }
+        guard !s.paused, s.powerHold == nil else { return [] }
         var byID: [UUID: Job] = [:]
         for j in jobs where byID[j.id] == nil { byID[j.id] = j }
         // Dependencies done and merged: the job can start now (otherwise it waits or is cancelled).
         func settled(_ j: Job) -> Bool {
-            !j.awaitingPlan && j.limitUntil == nil && j.pipelineStop == nil && (s.hold == nil || !j.guardedLimit) && !j.depends.compactMap { byID[$0] }.contains { $0.state != .done || $0.awaitsMerge || $0.awaitsAnswers }
+            !j.isFrozen && !j.awaitingPlan && j.limitUntil == nil && j.pipelineStop == nil && (s.hold == nil || !j.guardedLimit) && !j.depends.compactMap { byID[$0] }.contains { $0.state != .done || $0.awaitsMerge || $0.awaitsAnswers }
         }
         var out = Set<String>()
         for j in jobs where j.state == .pending && j.needsGroup && settled(j) {
@@ -351,12 +361,15 @@ public enum QueuePlanner {
 
     private static func decideOne(_ job: Job, jobs: [Job], index: [UUID: Int], reserved: Set<UUID>,
                                   settings s: Settings) -> Decision {
+        if job.isFrozen { return .wait(.frozenTask) }
         // Approval is the user's: the job holds nothing (it is pending, so not counted as running).
         if job.awaitingPlan { return .wait(job.awaitsAnswers ? .answers([]) : .planApproval) }
         if let why = job.pipelineStop { return .wait(.pipeline(why)) }
         if s.paused { return .wait(.paused) }
         // Background jobs spend tokens: wait when the weekly limit is nearly gone.
-        if job.guardedLimit, let h = s.hold { return .wait(.limitHold(h)) }
+        let limitHold = job.guardedLimit ? s.hold : nil
+        if let p = s.powerHold { return .wait(.powerHold(p, limit: limitHold)) }
+        if let h = limitHold { return .wait(.limitHold(h)) }
         if let d = job.limitUntil { return .wait(.limitReset(d)) }
 
         let deps = job.depends.compactMap { index[$0].map { jobs[$0] } }

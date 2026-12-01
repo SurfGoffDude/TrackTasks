@@ -59,7 +59,7 @@ struct DangerModeTests {
 
     @Test func expiredRunHasNoBypassFlag() {
         func args(_ t: TimeInterval) -> [String] {
-            ClaudeArgs.permissions(bypass: on().allows(.fullAccess, .init(), project: p, now: now.addingTimeInterval(t)))
+            ClaudeArgs.permissions(on().allows(.fullAccess, .init(), project: p, now: now.addingTimeInterval(t)) ? .bypass : .ask)
         }
         #expect(args(1) == ["--dangerously-skip-permissions"])
         #expect(!args(3600).contains("--dangerously-skip-permissions"))

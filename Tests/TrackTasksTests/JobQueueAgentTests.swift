@@ -110,7 +110,7 @@ import TrackTasksCore
         #expect(j.state == .running)
         #expect(run.request?.prompt == "сделай")
         #expect(run.request?.model == "m1")
-        #expect(run.request?.bypassPermissions == false)
+        #expect(run.request?.permissionMode == .ask)
         run.onEvent?(.text("думаю"))
         run.onEvent?(.tool("Читает a"))
         run.finish()
@@ -211,18 +211,15 @@ import TrackTasksCore
         #expect(j.replies.first?.answer == "готово")
     }
 
-    @Test func fixFallsBackToNewSession() {
+    @Test func fixIsANewSession() {
         let a = FakeAgent(), q = queue([a]), j = job()
         q.add(j)
         a.runs[0].finish()
         j.review = "замечание"
         q.requestFix(j)
-        #expect(a.runs[1].request?.resume == "s1")
-        a.runs[1].finish { $0.isError = true; $0.turns = 0; $0.resultText = "no conversation" }
-        #expect(a.runs.count == 3)
-        #expect(a.runs[2].request?.resume == nil)
-        a.runs[2].finish(session: "s2")
-        #expect(j.reviewFixed)
+        #expect(a.runs[1].request?.resume == nil)
+        a.runs[1].finish(session: "s2")
+        #expect(j.reviewFixed && j.sessionID == "s1")
     }
 
     @Test func agentWithoutResume() {
@@ -359,6 +356,18 @@ import TrackTasksCore
         #expect(o.allowedTools == ClaudeTools.coding)
         #expect(o.tools == nil)
         #expect(o.isolated)
+    }
+
+    @Test func autoModeOnlyOfLocalClaude() {
+        #expect(AgentRegistry.standard.all.filter { $0.capabilities.contains(.autoMode) }.map(\.id) == [.claude])
+        func request(_ m: AgentPermissionMode) -> AgentRequest {
+            AgentRequest(cwd: URL(fileURLWithPath: "/p"), prompt: "x", access: .coding, permissionMode: m)
+        }
+        #expect(ClaudeOptions(request(.auto)).arguments.contains("auto"))
+        // In a container it turns into asking; full access stays.
+        #expect(DockerAgentRun.options(request(.auto)).arguments == DockerAgentRun.options(request(.ask)).arguments)
+        #expect(!DockerAgentRun.options(request(.auto)).arguments.contains("auto"))
+        #expect(DockerAgentRun.options(request(.bypass)).arguments.contains("--dangerously-skip-permissions"))
     }
 
     @Test func answerRequestEqualsOneShot() {

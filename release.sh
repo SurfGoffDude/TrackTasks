@@ -107,6 +107,7 @@ else
 fi
 tools/stamp-version.sh "$APP/Contents/Info.plist" >/dev/null
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/Resources/office" && cp Resources/office/office_reader.py Resources/office/requirements.lock "$APP/Contents/Resources/office/"
 NESTED=("$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE")
 for f in "$APP/Contents/MacOS/TrackTasks" "$TT" "$SPARKLE/Versions/B/"{Sparkle,Autoupdate,Updater.app/Contents/MacOS/Updater}; do
   A=" $(lipo -archs "$f") "

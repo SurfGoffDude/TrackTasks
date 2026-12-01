@@ -102,7 +102,7 @@ enum MergeRunner {
         if let r = taskCheck.refusal { return .init(outcome: .failed(taskCheckRefused(r)), check: known, artifacts: artifacts) }
         let hooks = SafeMerge.Hooks(
             verify: { cmd in
-                let r = Verify.execute(cmd, in: w.path, onStart: token.started)
+                let r = Verify.execute(cmd, in: w.path, cancelled: { token.isCancelled }, onStart: token.started)
                 return .init(ok: r.ok, output: r.output, timedOut: r.timedOut)
             },
             isCancelled: { token.isCancelled },

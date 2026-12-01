@@ -154,7 +154,11 @@ public actor SessionLibrary {
     public func refresh(progress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil) async -> Int {
         if running { again = true; return 0 }
         running = true
-        defer { running = false }
+        defer {
+            running = false
+            for w in waiting { w.resume() }
+            waiting = []
+        }
         var parsed = 0
         repeat {
             again = false
@@ -162,6 +166,15 @@ public actor SessionLibrary {
         } while again && !Task.isCancelled
         return parsed
     }
+
+    /// Like `refresh`, but during another one waits until it has looked at the files again.
+    public func refreshed() async {
+        guard running else { await refresh(); return }
+        again = true
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     private func pass(_ progress: (@Sendable (Int, Int) -> Void)?) async -> Int {
         let root = root

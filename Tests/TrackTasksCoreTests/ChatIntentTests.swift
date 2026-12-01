@@ -7,7 +7,8 @@ import Testing
         "нужно добавить фильтр по вехам", "надо починить сборку", "давай добавим тёмную тему", "Теперь перепиши парсер",
         "можешь добавить кнопку?", "Could you fix the build?", "Add a button to settings", "fix the crash on launch",
         "we need to rename the module", "Please update the README", "хочу чтобы список сортировался по дате",
-        "Реализовать поиск по задачам",
+        "Реализовать поиск по задачам", "сведи таблицы за квартал", "сравни договоры с прошлогодними",
+        "составь отчёт по продажам",
     ])
     func requests(_ text: String) {
         #expect(ChatIntent.isRequest(text))

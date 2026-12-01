@@ -72,6 +72,7 @@ enum DiffLoader {
         p.standardError = err
         p.standardInput = FileHandle.nullDevice
         Log.git.process("git", project: dir.lastPathComponent, command: args.joined(separator: " "))
+        let waitForExit = p.exitWaiter()
         do { try p.run() } catch { return .init(ok: false, out: "", err: error.localizedDescription) }
         nonisolated(unsafe) var errData = Data()
         let g = DispatchGroup()
@@ -87,7 +88,7 @@ enum DiffLoader {
             }
         }
         g.wait()
-        p.waitUntilExit()
+        waitForExit()
         return .init(ok: cut || p.terminationStatus == 0, out: String(decoding: data, as: UTF8.self),
                      err: String(decoding: errData, as: UTF8.self), cut: cut)
     }
@@ -119,6 +120,7 @@ extension DiffLoader {
         p.standardError = err
         p.standardInput = input == nil ? FileHandle.nullDevice : inp
         Log.git.process("git", project: dir.lastPathComponent, command: args.joined(separator: " "))
+        let waitForExit = p.exitWaiter()
         do { try p.run() } catch { return .init(status: -1, out: Data(), err: error.localizedDescription) }
         let g = DispatchGroup()
         if let input {
@@ -134,7 +136,7 @@ extension DiffLoader {
         OwnThread.start(group: g) { errData = err.fileHandleForReading.readDataToEndOfFile() }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         g.wait()
-        p.waitUntilExit()
+        waitForExit()
         return .init(status: p.terminationStatus, out: data, err: String(decoding: errData, as: UTF8.self))
     }
 }

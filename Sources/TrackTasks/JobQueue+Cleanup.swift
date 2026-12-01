@@ -275,6 +275,7 @@ extension JobQueue {
     /// The whole group with a snapshot, or nothing. Returns why not; nil = removed.
     /// `overriding`: what the person confirmed.
     func cleanUp(_ group: CleanupGroup, overriding: Set<WorktreeCleanup.Protection> = [], reason: String = "вручную") async -> String? {
+        await flushSessions(group.jobs)
         // Anything could have changed since the list was shown.
         guard let g = await cleanupGroups().first(where: { $0.id == group.id }), g.paths == group.paths else { return "Список worktree изменился — обнови" }
         func blocked(_ s: WorktreeCleanup.Group) -> String? {

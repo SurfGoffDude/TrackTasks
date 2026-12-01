@@ -202,6 +202,19 @@ struct SessionTests {
         #expect(await lib.sessions().map(\.id) == ["b"])
     }
 
+    /// An export during the first indexing must not see a part of the list.
+    @Test func refreshedWaitsForTheRunningOne() async throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for n in 0..<40 { try Self.write([Self.user("слово\(n)")], "s\(n)", in: root) }
+        let lib = SessionLibrary(root: root)
+        let counts = await withTaskGroup(of: Int.self) { g in
+            for _ in 0..<8 { g.addTask { await lib.refreshed(); return await lib.sessions().count } }
+            return await g.reduce(into: [Int]()) { $0.append($1) }
+        }
+        #expect(counts == Array(repeating: 40, count: 8))
+    }
+
     @Test func indexingIsOffMainThread() async throws {
         let root = try Self.tempRoot()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -4,8 +4,21 @@ import Foundation
 public enum ClaudeArgs {
     /// Isolated run: no user MCP servers, plugins, hooks, user-level settings or slash commands
     /// (checked against claude 2.1.x `--help`).
-    public static let isolation = ["--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
-                                   "--setting-sources", "project,local", "--disable-slash-commands"]
+    public static let isolation = isolation(mcp: #"{"mcpServers":{}}"#, sources: "project,local")
+
+    /// `mcp`: JSON of the only MCP servers. Empty `sources`: no settings, hooks or CLAUDE.md of cwd either (checked on 2.1.325).
+    static func isolation(mcp: String, sources: String) -> [String] {
+        ["--strict-mcp-config", "--mcp-config", mcp, "--setting-sources", sources, "--disable-slash-commands"]
+    }
+
+    /// «Главный»: nothing but the tools of the app's channel, whatever the other options say.
+    public static func chief(_ channel: ChiefChannel, systemPrompt: String, model: String, resume: String? = nil,
+                             partial: Bool = false) -> [String] {
+        var args = run(systemPrompt: systemPrompt, model: model, allowedTools: channel.allowedTools, resume: resume,
+                       tools: [], partial: partial)
+        args += isolation(mcp: ChiefChannel.config, sources: "")
+        return args
+    }
 
     /// Prefix of an interactive `claude` in a shell: Code Mode on. Only the interactive terminal has it (`-p` ignores
     /// the variable, checked on 2.1.325), and a session started in it is resumed only with it. Sessions started
@@ -17,28 +30,49 @@ public enum ClaudeArgs {
         error.contains("session was started in Code Mode")
     }
 
-    /// Full access, or asking over stdio for everything outside the allowed tools.
-    public static func permissions(bypass: Bool) -> [String] {
-        bypass ? ["--dangerously-skip-permissions"]
-            : ["--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio"]
+    /// In `auto` claude decides by itself; what it still asks about comes over stdio, like in `ask`.
+    public static func permissions(_ mode: AgentPermissionMode) -> [String] {
+        switch mode {
+        case .ask: ["--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio"]
+        case .auto: ["--permission-mode", "auto", "--permission-prompt-tool", "stdio"]
+        case .bypass: ["--dangerously-skip-permissions"]
+        }
     }
 
     /// Full command line of one headless run. The order matters: `--allowedTools` is variadic, so the prompt
     /// goes via stdin, never as a trailing argument. stream-json input keeps stdin open as a control channel:
     /// claude asks for permissions there (`can_use_tool`) and we answer — like the Agent SDK does.
-    public static func run(systemPrompt: String, model: String, allowedTools: [String], bypassPermissions: Bool = false,
+    public static func run(systemPrompt: String, model: String, allowedTools: [String], permissionMode: AgentPermissionMode = .ask,
                            resume: String? = nil, fork: Bool = false, resumeAt: String? = nil, addDirs: [String] = [],
-                           isolated: Bool = false, tools: [String]? = nil) -> [String] {
+                           isolated: Bool = false, tools: [String]? = nil, partial: Bool = false,
+                           readOnly: [String] = [], restricted: Bool = false, mcpConfig: String? = nil) -> [String] {
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
-        args += permissions(bypass: bypassPermissions)
+        if partial { args.append("--include-partial-messages") }
+        args += permissions(permissionMode)
         args += ["--allowedTools", allowedTools.joined(separator: ","), "--append-system-prompt", systemPrompt]
         if !model.isEmpty { args += ["--model", model] }
         if let resume { args += ClaudeArgs.resume(resume, fork: fork, at: resumeAt) }
         for d in addDirs { args += ["--add-dir", d] }
         if isolated { args += isolation }
         if let tools { args += ClaudeArgs.tools(tools) }
+        if !readOnly.isEmpty { args += ["--disallowedTools"] + readOnly.map(noEdits) }
+        if restricted { args += restriction(mcp: mcpConfig) }
         return args
     }
+
+    /// «Файлы»: the CLI itself refuses file tools outside cwd, no user MCP servers or settings, and every Bash call asks
+    /// (`ask` beats `--allowedTools`). Checked on 2.1.325, also with `--resume --fork-session --resume-session-at`.
+    public static let restriction = restriction(mcp: nil)
+
+    /// `mcp`: JSON of the only MCP servers (the document reader of the «Файлы» mode); nil = none. `--strict-mcp-config`
+    /// keeps the user's own servers out in both cases.
+    public static func restriction(mcp: String?) -> [String] {
+        ["--restricted", "--strict-mcp-config", "--mcp-config", mcp ?? #"{"mcpServers":{}}"#,
+         "--settings", #"{"permissions":{"ask":["Bash"]}}"#]
+    }
+
+    /// Rule that forbids Write, Edit and the like in a folder; it beats the allowed tools (checked on 2.1.325).
+    static func noEdits(_ dir: String) -> String { "Edit(/\(dir)/**)" }
 
     /// `--tools` value: built-in tools available at all. `[]` → `--tools ""` (no tools, checked on 2.1.325).
     public static func tools(_ names: [String]) -> [String] {

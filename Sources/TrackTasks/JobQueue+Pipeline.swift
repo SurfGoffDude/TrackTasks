@@ -45,6 +45,7 @@ extension JobQueue {
 
     func pipelineEvent(_ job: Job, _ event: Pipeline.Event) {
         guard var s = job.pipeline else { return }
+        let previous = s.current
         let action = Pipeline.next(&s, event)
         job.pipeline = s
         switch action {
@@ -53,7 +54,7 @@ extension JobQueue {
             let step = s.workflow.steps[i]
             job.log.append("⚙︎ Пайплайн: шаг «\(step.title)» (\(step.type.title.lowercased())), заход \(s.visits[i])")
             switch step.type {
-            case .plan, .code: enterStep(job, step, repeated: s.visits[i] > 1)
+            case .plan, .code: enterStep(job, step, repeated: s.visits[i] > 1, previous: previous, index: i)
             case .review:
                 if !requestReview(job, step: step) { pipelineEvent(job, .failed("ревью сейчас не начать (терминал или операция с веткой)")) }
             case .fix:
@@ -65,6 +66,8 @@ extension JobQueue {
                 // The plan's own stop has its card and notification.
                 if s.gate?.kind == .after { break }
                 job.planPhase = .approved
+                // The code run must not go back to the plan's session.
+                job.sessionID = nil
             }
             // The questions have their own notification.
             if why == Pipeline.awaitsAnswersReason { break }
@@ -79,8 +82,8 @@ extension JobQueue {
         save()
     }
 
-    /// Plan and code run in the task's job. Another agent never gets the session of the previous one.
-    private func enterStep(_ job: Job, _ step: Workflow.Step, repeated: Bool) {
+    /// Plan and code run in the task's job. Neither another agent nor another step gets the session of the previous one.
+    private func enterStep(_ job: Job, _ step: Workflow.Step, repeated: Bool, previous: Int, index: Int) {
         let before = job.agent, beforeServer = job.server, beforeACP = job.acp, wasDone = job.state == .done
         let name = step.agent.isEmpty ? job.pipeline?.taskProfile ?? "" : step.agent
         let p = profiles().resolve(name)
@@ -93,8 +96,9 @@ extension JobQueue {
         job.profileModel = p.map { step.model.isEmpty ? $0.model : step.model } ?? ""
         job.model = nil
         job.modelReason = ""
-        // Claude keeps sessions per folder, so the code run never continues the plan's one either.
-        if let p, before == p.agent, beforeServer == p.server, beforeACP == p.acp, repeated, step.type == .plan || job.worktree != nil {
+        // After the code only its own session is there, whatever follow-up steps came since.
+        let same = repeated && (wasDone ? step.type == .code : previous == index)
+        if let p, before == p.agent, beforeServer == p.server, beforeACP == p.acp, same, step.type == .plan || job.worktree != nil {
             if wasDone { job.resumeSession = job.sessionID }
         } else {
             job.sessionID = nil

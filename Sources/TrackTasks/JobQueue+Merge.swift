@@ -60,7 +60,7 @@ extension JobQueue {
         if gitBusy(around: job.cwd) { return "в основной папке идёт операция git" }
         if job.hasLivePR { return "у ветки есть PR #\(job.pullRequest?.pr.number ?? 0)" }
         // Also reachable from a notification: never remove the folder under a running reply/fix/review.
-        if hasActiveChild(job) { return "в ветке ещё идёт ответ, ревью, исправление или Claude в терминале карточки" }
+        if childBlocksMerge(job) { return "в ветке ещё идёт ответ, ревью, исправление или Claude в терминале карточки" }
         if job.isGroup, job.home.isActive { return "задача ещё выполняется" }
         if !job.rolledBack.isEmpty { return Self.uncommittedRollback }
         if job.pipelineOpen { return Self.pipelineUnfinished }
@@ -78,7 +78,9 @@ extension JobQueue {
         job.mergeStopped = false
         // The session of a task on several repositories lives in the project's worktree: it goes last (`closeGroup`).
         let keep = !job.parts.isEmpty
-        if let why = mergeBlocked(job) {
+        let blocked = mergeBlocked(job)
+        if blocked == nil, !automatic { dropFrozenReviews(job) }
+        if let why = blocked {
             job.worktreeNote = "Не слито: " + why
             refreshTaskCheck(job.home)
             save()
@@ -105,7 +107,8 @@ extension JobQueue {
             mayLand: { [weak self] in
                 guard let self else { return "очередь закрыта" }
                 // Turned off or paused while the check ran.
-                if automatic, self.paused || !self.onAutopilot(job) { return "автопилот выключен" }
+                if automatic, let why = self.autopilotRefusal(job) { return why }
+                if automatic, self.isFrozen(job) { return "задача заморожена" }
                 return self.mergeBlocked(job)
             })
         job.worktreeBusy = false
@@ -260,7 +263,7 @@ extension JobQueue {
     }
     /// Branches ready to merge. Skips ones with unfixed review remarks, a red check or a conflict.
     var mergeable: [Job] {
-        jobs.filter { $0.awaitsMerge && !$0.pipelineOpen && !$0.worktreeBusy && !$0.isActive && !hasActiveChild($0) && $0.members.contains(where: canMerge)
+        jobs.filter { $0.awaitsMerge && !$0.pipelineOpen && !$0.worktreeBusy && !$0.isActive && !childBlocksMerge($0) && $0.members.contains(where: canMerge)
             && !($0.verdict == .issues && !$0.reviewFixed) }
             .sorted { $0.created < $1.created }
     }
@@ -269,7 +272,7 @@ extension JobQueue {
         let ready = Set(mergeable.map(\.id))
         return jobs.filter { $0.awaitsMerge && !ready.contains($0.id) && !$0.isFollowUp && $0.kind != .review }.map { j in
             let why: String =
-                if hasActiveChild(j) { "идёт ответ, ревью или исправление" }
+                if childBlocksMerge(j) { "идёт ответ, ревью или исправление" }
                 else if j.isActive { "задача ещё идёт" }
                 else if j.worktreeBusy { "идёт операция с веткой" }
                 else if j.pipelineOpen { Self.pipelineUnfinished }
@@ -296,22 +299,34 @@ extension JobQueue {
     } }
     var pendingJobs: [Job] { jobs.filter { $0.state == .pending } }
 
-    func reviewAll() { reviewable.forEach(requestReview) }
-    func fixAll() { fixable.forEach(requestFix) }
-    func resolveAll() { resolvable.forEach(requestResolve) }
-    func retryAll() { retryable.forEach(retry) }
-    func cancelPending() { pendingJobs.forEach(cancel) }
+    // Bulk actions take only the jobs the Queue filter shows; nil = all, as before.
+    func reviewAll(_ only: [Job]? = nil) { (only ?? reviewable).forEach(requestReview) }
+    func fixAll(_ only: [Job]? = nil) { (only ?? fixable).forEach(requestFix) }
+    func resolveAll(_ only: [Job]? = nil) { (only ?? resolvable).forEach(requestResolve) }
+    func retryAll(_ only: [Job]? = nil) { (only ?? retryable).forEach(retry) }
+    /// `only`: jobs named in the dialog; one that has started since then stays.
+    func cancelPending(only: Set<UUID>? = nil) { pendingJobs.filter { only?.contains($0.id) ?? true }.forEach(cancel) }
 
-    /// Allow every pending permission request (once, not «always»).
-    func allowAll() {
-        for j in jobs { for r in j.permissions { answer(j, r, allow: true) } }
+    /// Allow every pending permission request (once, not «always»). `only`: ids of the requests named in the dialog.
+    func allowAll(only: Set<String>? = nil) {
+        for j in jobs { for r in j.permissions where only?.contains(r.id) ?? true { answer(j, r, allow: true) } }
+    }
+
+    /// The Queue filter shows the job's card.
+    func shown(_ j: Job) -> Bool { QueueFilter.shows(j.projectID, in: projectFilter) }
+    func shown(_ list: [Job]) -> [Job] { list.filter(shown) }
+
+    /// The card of `id` is opened: if the filter hides it, the filter goes.
+    func reveal(_ id: UUID) {
+        if let j = job(id), !shown(j) { projectFilter = [] }
     }
 
     /// Merge all ready branches one by one, oldest first; a branch that can't be merged is skipped with its reason.
     @discardableResult
-    func mergeAll() async -> MergeBatch? {
+    /// `only`: the branches named in the dialog (Queue filter); nil = all ready.
+    func mergeAll(only: Set<UUID>? = nil) async -> MergeBatch? {
         guard mergeBatch == nil else { return nil }
-        mergeBatch = MergeBatch(mergeable.map(\.id))
+        mergeBatch = MergeBatch(mergeable.filter { only?.contains($0.id) ?? true }.map(\.id))
         while let id = mergeBatch?.next() {
             guard let j = job(id) else { mergeBatch?.record("Задача", skipped: "убрана из очереди"); continue }
             guard mergeable.contains(where: { $0 === j }) else {
@@ -411,6 +426,7 @@ extension JobQueue {
         let teardown = dangerTeardown(job)
         let list = job.members.compactMap { m in m.worktree.map { (m, $0, m.owner == nil) } }
         Task {
+            await flushSessions(job.members)
             for (m, w, own) in list {
                 await Task.detached(priority: .userInitiated) {
                     Worktrees.remove(w, deleteBranch: true, force: true, teardown: own ? teardown : nil, scripts: own)

@@ -123,4 +123,22 @@ struct ClassifyTests {
         let c = classify(Self.ev(Self.proj + "/about.md/", Self.file))
         #expect(c.tasks == [Self.proj])
     }
+
+    @Test func ownDumpsAreIgnoredForeignSessionsAreNot() {
+        let events = [Self.ev(Self.proj + "/sessions", Self.newDir), Self.ev(Self.proj + "/sessions/t/a.md", Self.file),
+                      Self.ev(Self.proj + "/sessions/t", Self.rescan)]
+        func run(_ owned: @escaping (String) -> Bool) -> FSChange {
+            FSChange.classify(events, projects: Self.projects, rootReal: Self.root, skipExempt: [],
+                              skipDirs: Self.skipDirs, ignoredFolders: Self.ignored, isDumps: owned)
+        }
+        var asked: [String] = []
+        #expect(run { asked.append($0); return true }.isEmpty)
+        #expect(asked == [Self.proj])
+        let foreign = run { _ in false }
+        #expect(foreign.git == [Self.proj] && foreign.touched == [Self.proj])
+        // Only the top folder, and not one with a similar name.
+        #expect(FSChange.classify([Self.ev(Self.proj + "/sessions2/a", Self.file), Self.ev(Self.proj + "/src/sessions/a", Self.file)],
+                                  projects: Self.projects, rootReal: Self.root, skipExempt: [], skipDirs: Self.skipDirs,
+                                  ignoredFolders: Self.ignored, isDumps: { _ in true }).touched == [Self.proj])
+    }
 }

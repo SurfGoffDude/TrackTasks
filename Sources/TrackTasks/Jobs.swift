@@ -1,6 +1,47 @@
 import Foundation
 import TrackTasksCore
 
+// MARK: - Queue filter
+
+/// Which cards the Queue screen shows: jobs of the chosen projects; nothing chosen = all, also jobs without a project.
+enum QueueFilter {
+    struct Option: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let count: Int
+    }
+
+    static func shows(_ projectID: String?, in selected: Set<String>) -> Bool {
+        selected.isEmpty || projectID.map(selected.contains) == true
+    }
+
+    static func apply(_ jobs: [Job], _ selected: Set<String>) -> [Job] {
+        jobs.filter { shows($0.projectID, in: selected) }
+    }
+
+    /// Projects with cards in the queue and their counts, plus chosen ones that have none (so they can be unchosen).
+    /// Equal names get the category. `project`: name and category of a project that has no cards.
+    static func options(_ cards: [Job], selected: Set<String>,
+                        project: (String) -> (name: String, category: String)?) -> [Option] {
+        var count: [String: Int] = [:], name: [String: String] = [:]
+        for j in cards {
+            guard let id = j.projectID else { continue }
+            count[id, default: 0] += 1
+            if name[id] == nil { name[id] = j.projectName }
+        }
+        for id in selected where name[id] == nil { name[id] = project(id)?.name ?? id }
+        let dup = Dictionary(grouping: name.values) { $0 }.filter { $0.value.count > 1 }
+        return name.map { id, n in
+            let category = dup[n] != nil ? project(id)?.category ?? "" : ""
+            return Option(id: id, name: category.isEmpty ? n : "\(n) · \(category)", count: count[id] ?? 0)
+        }
+        .sorted { a, b in
+            let c = a.name.localizedStandardCompare(b.name)
+            return c == .orderedSame ? a.id < b.id : c == .orderedAscending
+        }
+    }
+}
+
 // MARK: - Queue
 
 @Observable @MainActor
@@ -14,14 +55,28 @@ final class JobQueue {
             if paused { updateHoldTimer() } else { pump() }
         }
     }
+    /// Projects the Queue screen shows; empty = all. Only what is seen: order, parallelism and limits stay common.
+    var projectFilter: Set<String> = [] {
+        didSet { if storeURL == Self.storeURL { UserDefaults.standard.set(projectFilter.sorted(), forKey: Self.projectFilterKey) } }
+    }
+    static let projectFilterKey = "queueProjectFilter"
     @ObservationIgnored var onStarted: ((Job) -> Void)?
     @ObservationIgnored var onFinished: ((Job) -> Void)?
+    /// Auto export of sessions: does the job's project want its sessions saved before the job's worktree, volume or card goes.
+    @ObservationIgnored var sessionsWanted: ((Job) -> Bool)?
+    @ObservationIgnored var saveSessions: (@MainActor (Job) async -> Void)?
     @ObservationIgnored var onMerged: ((Job) -> Void)?
+    /// Something in the queue changed, and a job was replaced by its repeat: errands of «Главный» follow.
+    @ObservationIgnored var onErrandsSync: (() -> Void)?
+    @ObservationIgnored var onReplaced: ((_ old: UUID, _ new: UUID) -> Void)?
     @ObservationIgnored private var saveScheduled = false
     /// False until the sessions of earlier runs are known.
     @ObservationIgnored private var ready = false
     /// Only while a limit holds the queue or a job waits for its reset. No git.
     @ObservationIgnored private(set) var holdTimer: Timer?
+    /// Power and heat (`PowerPolicy`): events, no timer. Tests pass their own.
+    @ObservationIgnored let power: PowerWatch
+    @ObservationIgnored let sleepGuard: SleepGuard
 
     nonisolated static var storeURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -32,6 +87,11 @@ final class JobQueue {
     @ObservationIgnored let profiles: () -> AgentProfiles
     @ObservationIgnored let recordSpend: @MainActor (AgentRunResult, _ project: String, _ kind: String, _ task: SpendTask?) -> Void
     @ObservationIgnored let dangerMode: @MainActor () -> DangerMode
+    @ObservationIgnored let chiefTrust: @MainActor () -> ChiefTrust
+    /// Errands of «Главный»: trust drives only their jobs. Set by `ChiefErrandStore.attach`; tests give their own.
+    @ObservationIgnored var chiefErrands: @MainActor () -> ChiefErrands = { ChiefErrands() }
+    /// The setting «Auto mode для задач в worktree»; tests replace it.
+    @ObservationIgnored var autoModeEnabled: @MainActor () -> Bool = { JobQueue.autoMode }
     @ObservationIgnored let questionNotice: @MainActor (Job) -> Void
     @ObservationIgnored private let storeURL: URL
     var queueFile: URL { storeURL }
@@ -76,10 +136,12 @@ final class JobQueue {
          profiles: @escaping () -> AgentProfiles = { AgentProfileStore.current },
          docker: DockerHost? = nil, dockerHost: (@MainActor () -> DockerHost?)? = nil,
          dangerMode: @escaping @MainActor () -> DangerMode = { DangerModeStore.shared.mode },
+         chiefTrust: (@MainActor () -> ChiefTrust)? = nil,
          taskVerifyStore: TaskVerifyStore = .shared,
          projectsRoot: @escaping () -> URL = { Store.savedRoot }, worktreesRoot: URL? = nil,
          limits: @escaping @MainActor () -> Limits.Snapshot = { Limits.shared.snapshot }, now: @escaping () -> Date = { Date() },
          drafts: DiffDrafts? = nil, previews: PreviewDrafts? = nil,
+         power: PowerWatch? = nil, sleepGuard: SleepGuard? = nil,
          questionNotice: @escaping @MainActor (Job) -> Void = { JobQueue.postQuestionNotice($0) },
          recordSpend: @escaping @MainActor (AgentRunResult, String, String, SpendTask?) -> Void = { Spend.shared.add($0, project: $1, kind: $2, task: $3) }) {
         self.storeURL = storeURL
@@ -92,6 +154,9 @@ final class JobQueue {
         pinsURL = dir.appendingPathComponent("worktree-cleanup.json")
         self.limits = limits
         self.now = now
+        // A queue with its own store (tests) doesn't follow the real power unless given a watch.
+        self.power = power ?? (storeURL == Self.storeURL ? .shared : PowerWatch(read: { PowerPolicy.State(source: .ac) }))
+        self.sleepGuard = sleepGuard ?? (storeURL == Self.storeURL ? .shared : SleepGuard())
         self.drafts = drafts ?? .shared
         self.previews = previews ?? .shared
         self.agents = agents ?? .standard
@@ -99,9 +164,12 @@ final class JobQueue {
         self.recordSpend = recordSpend
         self.questionNotice = questionNotice
         self.dangerMode = dangerMode
+        // A queue with its own store (tests) must not see the owner's trust.
+        self.chiefTrust = chiefTrust ?? (storeURL == Self.storeURL ? { ChiefTrustStore.shared.trust } : { ChiefTrust() })
         self.dockerHost = dockerHost ?? { docker }
         // The pause is app-wide state: a queue with its own store neither reads nor changes it.
         paused = storeURL == Self.storeURL && UserDefaults.standard.bool(forKey: "queuePaused")
+        projectFilter = storeURL == Self.storeURL ? Set(UserDefaults.standard.stringArray(forKey: Self.projectFilterKey) ?? []) : []
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         pinnedWorktrees = Self.loadPins(pinsURL)
@@ -121,7 +189,10 @@ final class JobQueue {
         // (`gitChanged`, from Store's FSEvents), limit updates; a timer only while a limit holds something.
         Terminals.shared.onUsed = { [weak self] in self?.save() }
         Limits.shared.onUpdate = { [weak self] in self?.limitsUpdated() }
+        self.power.onChange = { [weak self] in self?.powerChanged() }
         if storeURL == Self.storeURL { DangerModeStore.shared.onChange = { [weak self] in self?.dangerChanged() } }
+        if storeURL == Self.storeURL { ChiefTrustStore.shared.onChange = { [weak self] in self?.chiefTrustChanged() } }
+        if storeURL == Self.storeURL { ChiefErrandStore.shared.attach(self) }
         let begin: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
             self.ready = true
@@ -152,7 +223,7 @@ final class JobQueue {
 
     /// Every queue state change ends in `save()`, so the sleep guard follows the queue from there.
     func updateSleepGuard() {
-        SleepGuard.shared.update(busy: !paused && runningCount > 0)
+        sleepGuard.update(busy: !paused && runningCount > 0, allowed: power.decision(userLimit: Self.parallelLimit).keepAwake)
     }
 
     func save() {
@@ -171,6 +242,8 @@ final class JobQueue {
     @discardableResult
     func saveNow() -> Bool {
         saveScheduled = false
+        // Not in `save()`: that one comes with every piece of a remote log.
+        onErrandsSync?()
         // Keep all active jobs and the latest 100 finished ones.
         let finishedIDs = Set(self.jobs.filter { !$0.isActive }.suffix(100).map(\.id))
         let keep = self.jobs.filter { $0.isActive || finishedIDs.contains($0.id) || $0.hasWorktree || $0.remoteUnclaimed || ($0.state == .done && $0.pipelineOpen)
@@ -282,14 +355,30 @@ final class JobQueue {
         }
     }
 
-    func clearFinished() {
-        // Keep finished jobs that still own a worktree — the branch needs a decision — and ones whose
-        // reply/review/fix is still going.
+    /// Keep finished jobs that still own a worktree — the branch needs a decision — and ones whose
+    /// reply/review/fix is still going. A card with live terminal processes stays: they are closed only by the user.
+    private func clearable(_ j: Job, busy: Set<UUID>, projects: Set<String>) -> Bool {
+        QueueFilter.shows(j.projectID, in: projects) && !j.isActive && !(j.state == .done && j.pipelineOpen) && (!j.remoteUnclaimed || j.merged) && (j.isGroup ? !j.hasWorktree : j.worktree == nil || j.merged)
+            && !busy.contains(j.id) && !Terminals.shared.tabs(j).contains(where: \.isRunning) && !Terminals.shared.claudeRunning(j)
+    }
+
+    /// `projects`: only these projects (the Queue filter); empty = all.
+    func clearFinished(projects: Set<String> = []) {
+        // The log of a job without a session file goes into the export: it is written before the card is gone.
         let busy = Set(jobs.filter(\.isActive).compactMap(\.parentID))
-        // A card with live terminal processes stays: they are closed only by the user.
+        let doomed = jobs.filter { clearable($0, busy: busy, projects: projects) }
+        guard let wanted = sessionsWanted, doomed.contains(where: wanted) else { return removeFinished(projects) }
+        Task {
+            await flushSessions(doomed)
+            removeFinished(projects)
+        }
+    }
+
+    private func removeFinished(_ projects: Set<String>) {
+        let busy = Set(jobs.filter(\.isActive).compactMap(\.parentID))
+        onErrandsSync?()
         jobs.removeAll { j in
-            guard !j.isActive, !(j.state == .done && j.pipelineOpen), !j.remoteUnclaimed || j.merged, j.isGroup ? !j.hasWorktree : j.worktree == nil || j.merged, !busy.contains(j.id),
-                  !Terminals.shared.tabs(j).contains(where: \.isRunning), !Terminals.shared.claudeRunning(j) else { return false }
+            guard clearable(j, busy: busy, projects: projects) else { return false }
             Terminals.shared.closeAll(j.id)
             previews.remove(j.id)
             // A plan or review made without a worktree: its copy on the server isn't needed.
@@ -388,7 +477,10 @@ final class JobQueue {
         previews.move(from: old.id, to: j.id)
         j.terminalUsed = old.terminalUsed && j.worktree != nil
         Terminals.shared.move(from: oldDir, old, to: j)
+        // The last chance to take its cost.
+        onErrandsSync?()
         jobs.removeAll { $0 === old }
+        onReplaced?(old.id, j.id)
         add(j)
     }
 
@@ -397,6 +489,8 @@ final class JobQueue {
     @ObservationIgnored var frozen = false {
         didSet { if oldValue, !frozen { pump() } }
     }
+    /// Paths of task files with `frozen: true` (`JobQueue+Freeze`). Not to be confused with `frozen` above.
+    var frozenTasks = Set<String>()
     @ObservationIgnored var autopiloting = false
     /// Project folders where the autopilot is merging.
     var autoMerging = Set<String>()
@@ -423,9 +517,9 @@ final class JobQueue {
         }.reversed())
     }
 
-    /// Runs them again in the old order, with their dependencies and waves.
-    func restart(includingDone: Bool) {
-        let olds = restartable(includingDone: includingDone)
+    /// Runs them again in the old order, with their dependencies and waves. `only`: the jobs named in the dialog.
+    func restart(includingDone: Bool, only: Set<UUID>? = nil) {
+        let olds = restartable(includingDone: includingDone).filter { only?.contains($0.id) ?? true }
         restarting = true
         var new: [UUID: UUID] = [:]
         for old in olds {
@@ -470,15 +564,17 @@ final class JobQueue {
     static var fiveHourGuard: Int { UserDefaults.standard.integer(forKey: fiveHourGuardKey) }
 
     /// Non-nil when a limit holds the queue.
-    var limitHold: String? {
-        let s = limits()
-        return weeklyHold(s.weekly) ?? fiveHourHold(s.fiveHour)
+    var limitHold: String? { Self.limitHold(limits(), now: now()) }
+
+    /// The same guard for any queue («Файлы» too).
+    static func limitHold(_ s: Limits.Snapshot, now: Date) -> String? {
+        weeklyHold(s.weekly) ?? fiveHourHold(s.fiveHour, now: now)
     }
 
-    private func fiveHourHold(_ w: Limits.Window?) -> String? {
+    private static func fiveHourHold(_ w: Limits.Window?, now: Date) -> String? {
         // Without a known reset the queue would wait for nothing.
-        guard let w, let reset = w.knownReset, reset > now() else { return nil }
-        let when = LimitWait.clock(reset, now: now())
+        guard let w, let reset = w.knownReset, reset > now else { return nil }
+        let when = LimitWait.clock(reset, now: now)
         // Also with the guard off: every next job would only waste its start.
         if w.status == "rejected" { return "Лимит 5 часов исчерпан. Продолжу после сброса в \(when)." }
         let g = Self.fiveHourGuard, left = Int(((1 - w.utilization) * 100).rounded())
@@ -486,7 +582,7 @@ final class JobQueue {
         return "Осталось \(max(0, left))% лимита 5 часов (порог \(g)%). Продолжу после сброса в \(when)."
     }
 
-    private func weeklyHold(_ w: Limits.Window?) -> String? {
+    private static func weeklyHold(_ w: Limits.Window?) -> String? {
         let g = Self.limitGuard
         guard g > 0, let w else { return nil }
         let left = Int(((1 - w.utilization) * 100).rounded())
@@ -495,7 +591,7 @@ final class JobQueue {
     }
 
     @ObservationIgnored private var pumping = false
-    @ObservationIgnored private var pumpAgain = false
+    @ObservationIgnored var pumpAgain = false
     /// Back-to-back git snapshots redone because the queue changed meanwhile (see `pumpSnapshotReady`).
     @ObservationIgnored private var pumpRecollects = 0
     private static let maxPumpRecollects = 2
@@ -534,6 +630,7 @@ final class JobQueue {
                 doneInMain: j.finishedInMain,
                 guardedLimit: spendsGuardedLimit(j))
             p.awaitsAnswers = awaitsAnswers(j)
+            p.isFrozen = state == .pending && isFrozen(j)
             p.alwaysWorktree = j.alwaysWorktree && newTask
             p.limitWait = j.limitWait != nil
             if let w = j.limitWait, !w.isDue(now()) { p.limitUntil = w.resetsAt }
@@ -551,8 +648,10 @@ final class JobQueue {
     }
 
     private func plannerSettings(dirty: [String: [String]]? = nil) -> QueuePlanner.Settings {
-        var s = QueuePlanner.Settings(limit: Self.parallelLimit, paused: paused, hold: limitHold,
+        let user = Self.parallelLimit, d = power.decision(userLimit: user)
+        var s = QueuePlanner.Settings(limit: d.hold == nil ? d.limit : user, paused: paused, hold: limitHold,
                                       worktreesEnabled: Worktrees.enabled, dirtyFiles: dirty)
+        s.powerHold = power.holdText(userLimit: user)
         s.noCommits = noCommits
         s.gitBusy = Set(gitBusy.isEmpty ? [] : jobs.flatMap { [$0.cwd] + $0.repoFolders }.filter { gitBusy(around: $0) }.map(\.path))
         return s
@@ -627,6 +726,12 @@ final class JobQueue {
         if (limitHold != nil) != holdWasActive { pump() }
     }
 
+    /// Power or heat changed the decision (`PowerWatch`): running jobs go on, new ones follow the new limit.
+    private func powerChanged() {
+        updateSleepGuard()
+        pump()
+    }
+
     /// Carry out `QueuePlanner` decisions: start jobs (in a new worktree when the main folder is busy),
     /// cancel broken chains, remember uncommitted files that hold a job back. All choosing is in the planner.
     /// No git on the main actor: uncommitted files are collected in the background first (only for folders
@@ -696,6 +801,7 @@ final class JobQueue {
         if counts != unblockCounts { unblockCounts = counts }
         let decisions = QueuePlanner.decide(jobs: snapshot, settings: plannerSettings(dirty: dirty))
         for job in jobs where job.state == .pending && !creatingWorktree.contains(job.id) {
+            if decisions[job.id] == .start || decisions[job.id] == .needWorktree, frozenOnDisk(job) { continue }
             if case .start? = decisions[job.id], failIfTaskMoved(job) { continue }
             if case .needWorktree? = decisions[job.id], failIfTaskMoved(job) { continue }
             if reposChanged(job, decisions[job.id]) { continue }
@@ -778,7 +884,7 @@ final class JobQueue {
             onFinished?(job)
             return pump()
         case .success(let made):
-            guard job.state == .pending, !paused else {
+            guard job.state == .pending, !paused, !frozenOnDisk(job) else {
                 Task.detached(priority: .utility) {
                     for m in made { Worktrees.remove(m.info, deleteBranch: true, force: true, scripts: false) }
                 }
@@ -803,8 +909,8 @@ final class JobQueue {
             job.worktreeUnavailable = true
             return pump()
         }
-        guard job.state == .pending, !paused else {
-            // Cancelled or paused meanwhile: drop the unused worktree, a later start makes a fresh one.
+        guard job.state == .pending, !paused, !frozenOnDisk(job) else {
+            // Cancelled, frozen or paused meanwhile: drop the unused worktree, a later start makes a fresh one.
             let wt = w
             Task.detached(priority: .utility) { Worktrees.remove(wt, deleteBranch: true, force: true) }
             return pump()

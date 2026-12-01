@@ -38,6 +38,7 @@ public enum TaskMerge {
         field("оценка", \.size)
         field("план", \.plan)
         field("план", \.planOff)
+        field("заморозка", \.frozenMark)
         field("worktree", \.mainFolderOnly)
         field("агент", \.agent)
         field("пайплайн", \.workflow)

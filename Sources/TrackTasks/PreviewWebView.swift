@@ -24,7 +24,7 @@ final class PreviewPage: NSObject {
     /// The port still belongs to the task's server.
     @ObservationIgnored private let confirm: @MainActor () async -> Bool
     /// Changes with every document: a snapshot of another one is dropped.
-    @ObservationIgnored private var document = 0
+    @ObservationIgnored private(set) var document = 0
     @ObservationIgnored private var confirmed = false
     @ObservationIgnored private var pickRun = 0
 

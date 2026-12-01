@@ -10,8 +10,7 @@ import TrackTasksCore
         root = FileManager.default.temporaryDirectory.appendingPathComponent("tt-merge-\(UUID().uuidString)")
         main = root.appendingPathComponent("main")
         try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
-        git("init", "-q", "-b", "main")
-        for (k, v) in ["user.name": "t", "user.email": "t@t", "commit.gpgsign": "false"] { git("config", k, v) }
+        git("init", "-q", "-b", "main", TestGit.template)
         // Branch "b" breaks it: the two files can't be together.
         try "---\nname: p\nverify: \"! { test -f a.txt && test -f b.txt; }\"\n---\n".write(to: main.appendingPathComponent("about.md"), atomically: true, encoding: .utf8)
         try "1\n".write(to: main.appendingPathComponent("local.txt"), atomically: true, encoding: .utf8)

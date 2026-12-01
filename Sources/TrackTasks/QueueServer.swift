@@ -62,23 +62,23 @@ extension Store {
     func perform(_ r: QueueRequest, project: Project?) throws -> QueueResponse {
         switch r.op {
         case .list:
-            return QueueResponse(jobs: jobs.jobs.map(queueJob), paused: jobs.paused)
+            return QueueResponse(jobs: jobs.jobs.map(jobs.queueJob), paused: jobs.paused)
         case .add:
             guard let project else { throw QueueFailure(.usage, "не указан проект") }
-            return QueueResponse(jobs: try queueAdd(r.tasks ?? [], project: project, withDeps: r.withDeps == true).map(queueJob))
+            return QueueResponse(jobs: try jobs.queueAdd(r.tasks ?? [], project: project, withDeps: r.withDeps == true, ensureGit: { self.ensureGit($0) }).map(jobs.queueJob))
         case .cancel:
-            let job = try queueFind(r.job)
+            let job = try jobs.queueFind(r.job)
             guard job.isActive else { throw QueueFailure(.conflict, "«\(job.title)» уже не выполняется (\(job.state.rawValue))") }
             jobs.cancel(job)
-            return QueueResponse(jobs: [queueJob(job)])
+            return QueueResponse(jobs: [jobs.queueJob(job)])
         case .answer:
-            let job = try queueFind(r.job)
+            let job = try jobs.queueFind(r.job)
             if let why = jobs.replyBlocked(job) { throw QueueFailure(.conflict, why) }
             guard jobs.sendReply(job, text: r.text ?? "") else { throw QueueFailure(.usage, "пустое сообщение") }
-            return QueueResponse(jobs: [queueJob(job)])
+            return QueueResponse(jobs: [jobs.queueJob(job)])
         case .log:
-            let job = try queueFind(r.job)
-            return QueueResponse(jobs: [queueJob(job)], log: QueueResponse.tail(job.log, r.tail ?? 50))
+            let job = try jobs.queueFind(r.job)
+            return QueueResponse(jobs: [jobs.queueJob(job)], log: QueueResponse.tail(job.log, r.tail ?? 50))
         case .open:
             mode = .work
             selectedID = Store.queueID
@@ -87,16 +87,19 @@ extension Store {
             return QueueResponse()
         }
     }
+}
 
+/// The same for `tt queue` and the tools of «Главный».
+extension JobQueue {
     /// All or nothing: one task that can't be queued rejects the request.
-    private func queueAdd(_ names: [String], project: Project, withDeps: Bool) throws -> [Job] {
+    func queueAdd(_ names: [String], project: Project, withDeps: Bool, ensureGit: (_ projectID: String) -> String?) throws -> [Job] {
         guard !names.isEmpty else { throw QueueFailure(.usage, "не указаны задачи") }
         // `project` was read off the main actor: since then a job could finish or a file move away.
         var project = project
         let tasks = try names.map { n in
             let t = try queueReread(n, in: &project)
             if t.status == .done { throw QueueFailure(.conflict, "\(n) уже выполнена") }
-            if let j = jobs.blockingJob(forTask: t.id) {
+            if let j = blockingJob(forTask: t.id) {
                 throw QueueFailure(.conflict, j.isActive ? "\(n) уже в очереди" : "\(n) ждёт слияния")
             }
             return t
@@ -104,7 +107,7 @@ extension Store {
         var reread = Set(names)
         var confirmed = false
         while true {
-            switch tryEnqueue(tasks, project: project, confirmed: confirmed, autoDependencies: false) {
+            switch tryEnqueue(tasks, project: project, confirmed: confirmed, autoDependencies: false, ensureGit: ensureGit) {
             case .queued(let added): return added
             case .failed(let m): throw QueueFailure(.invalid, m)
             case .needsDependencies(let extra, _):
@@ -131,19 +134,19 @@ extension Store {
         return t
     }
 
-    private func queueFind(_ ref: String?) throws -> Job {
+    func queueFind(_ ref: String?) throws -> Job {
         // No wait reasons here: they need a planner run each.
-        let found = try QueueJob.find(ref ?? "", in: jobs.jobs.map { queueJob($0, reason: false) })
-        guard let job = jobs.job(UUID(uuidString: found.id)) else { throw QueueFailure(.notFound, "в очереди нет «\(ref ?? "")»") }
+        let found = try QueueJob.find(ref ?? "", in: jobs.map { queueJob($0, reason: false) })
+        guard let job = self.job(UUID(uuidString: found.id)) else { throw QueueFailure(.notFound, "в очереди нет «\(ref ?? "")»") }
         return job
     }
 
-    private func queueJob(_ j: Job) -> QueueJob { queueJob(j, reason: true) }
+    func queueJob(_ j: Job) -> QueueJob { queueJob(j, reason: true) }
 
-    private func queueJob(_ j: Job, reason: Bool) -> QueueJob {
+    func queueJob(_ j: Job, reason: Bool) -> QueueJob {
         QueueJob(id: j.id.uuidString, kind: j.kind.rawValue, state: j.state.rawValue, title: j.title,
                  project: j.projectName, projectPath: j.projectID ?? j.cwd.path, taskPath: j.taskPath,
-                 lastLine: String(j.lastLine.prefix(300)), waitReason: reason ? jobs.waitReason(j) : "",
+                 lastLine: String(j.lastLine.prefix(300)), waitReason: reason ? waitReason(j) : "",
                  permissions: j.permissions.count, awaitingPlan: j.awaitingPlan, awaitsMerge: j.awaitsMerge)
     }
 }

@@ -1,7 +1,8 @@
-import Foundation
+import AppKit
 import Testing
 import TrackTasksCore
 @testable import TrackTasks
+import UniformTypeIdentifiers
 
 /// The chat with a stand-in for claude and its own history folder.
 @MainActor @Suite("Чат", .serialized)
@@ -15,11 +16,13 @@ struct ClaudeSessionTests {
     read init; read prompt
     echo "$*" | tr '\n' ' ' >> "$d/args"; echo >> "$d/args"
     printf '%s\n' "$prompt" >> "$d/prompts"
-    echo '{"type":"system","subtype":"init","session_id":"s'$n'","model":"m"}'
+    echo '{"type":"system","subtype":"init","session_id":"s'$n'","model":"m","permissionMode":"default"}'
     case "$prompt" in
       *hang*)
         echo '{"type":"assistant","session_id":"s'$n'","message":{"model":"m","content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"x"}}]}}'
         exec sleep 60 ;;
+      *hold*)
+        while [ ! -f "$d/go" ]; do sleep 0.02; done ;;
       *perm*)
         echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm x"}}}'
         read answer; printf '%s\n' "$answer" >> "$d/answers" ;;
@@ -239,6 +242,80 @@ struct ClaudeSessionTests {
         #expect(s.messages.isEmpty && s.history.count == 1)
     }
 
+    private func isAuto(_ args: String) -> Bool { args.contains("--permission-mode auto --permission-prompt-tool stdio") }
+    private func isAsk(_ args: String) -> Bool { args.contains("--permission-mode acceptEdits --permission-prompt-tool stdio") }
+
+    @Test func modeGoesToArgumentsAndQuickActionsAsk() async throws {
+        let e = try env(), s = e.make()
+        s.setMode(.auto)
+        s.submit("как один")
+        try await wait("1") { !s.isRunning }
+        #expect(texts(s, .info).contains { $0.contains("Auto mode недоступен") })
+        s.repeatLast()
+        try await wait("2") { !s.isRunning }
+        #expect(s.mode == .auto)
+        s.send("промпт", display: "Что сделано?")
+        try await wait("3") { !s.isRunning }
+        s.repeatLast()
+        try await wait("4") { !s.isRunning }
+        s.setMode(.ask)
+        s.submit("как два")
+        try await wait("5") { !s.isRunning }
+        let a = e.lines("args")
+        #expect(a.map(isAuto) == [true, true, false, false, false])
+        #expect(a.map(isAsk) == [false, false, true, true, true])
+        #expect(!a.contains { $0.contains("--dangerously-skip-permissions") })
+    }
+
+    @Test func queuedKeepsItsMode() async throws {
+        let e = try env(), s = e.make()
+        s.submit("как один")
+        s.setMode(.auto)
+        s.submit("как два")
+        s.setMode(.ask)
+        s.submit("как три")
+        try await wait("очередь") { !s.isBusy }
+        #expect(e.lines("args").map(isAuto) == [false, true, false])
+    }
+
+    @Test func modeBelongsToTheChat() async throws {
+        let e = try env(), s = e.make()
+        s.submit("как один")
+        try await wait("1") { !s.isRunning }
+        s.setMode(.auto)
+        let first = s.chatID
+        #expect(e.make().mode == .auto)
+        s.reset()
+        #expect(s.mode == .ask)
+        s.open(try #require(s.history.first { $0.id == first }))
+        #expect(s.mode == .auto)
+    }
+
+    @Test(arguments: ["", #","mode":"bypass""#]) func chatWithoutKnownModeAsks(_ field: String) throws {
+        let e = try env()
+        let folder = ChatHistory.dir(for: e.dir, in: e.dir.appendingPathComponent("chats"))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let id = UUID()
+        try Data(#"""
+        {"id":"\#(id)","title":"т","created":"2026-11-01T10:00:00Z","updated":"2026-11-01T10:00:00Z","totalCost":0,
+         "messages":[{"id":"\#(UUID())","role":"user","text":"как"}]\#(field)}
+        """#.utf8).write(to: folder.appendingPathComponent("\(id.uuidString).json"))
+        let s = e.make()
+        #expect(s.chatID == id && s.mode == .ask)
+    }
+
+    @Test func modeCommand() throws {
+        let s = try env().make()
+        #expect(s.modeCommand("") && s.mode == .ask)
+        #expect(texts(s, .info).last?.contains("Спрашивать") == true)
+        #expect(s.modeCommand("AUTO") && s.mode == .auto)
+        for bad in ["bypass", "x"] {
+            #expect(!s.modeCommand(bad) && s.mode == .auto)
+            #expect(texts(s, .info).last?.contains("Нет режима «\(bad)»") == true)
+        }
+        #expect(s.modeCommand("ask") && s.mode == .ask)
+    }
+
     @Test func rightsAreTheSame() async throws {
         let e = try env(), s = e.make()
         s.submit("как @Sources/A.swift")
@@ -246,6 +323,201 @@ struct ClaudeSessionTests {
         let a = e.lines("args")[0]
         #expect(a.contains("--permission-mode acceptEdits --permission-prompt-tool stdio"))
         #expect(a.contains("--allowedTools " + ClaudeTools.planning.joined(separator: ",")) && !a.contains("--add-dir"))
+    }
+
+    // MARK: Attachments
+
+    private func picture(_ type: UTType, side: Int = 8) throws -> Data {
+        let c = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let out = NSMutableData()
+        let d = try #require(CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(d, try #require(c.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(d))
+        return out as Data
+    }
+
+    private func file(_ e: Env, _ name: String, _ data: Data) throws -> URL {
+        let u = e.dir.appendingPathComponent(name)
+        try data.write(to: u)
+        return u
+    }
+
+    private func attach(_ s: ClaudeSession, _ urls: URL...) async throws {
+        s.attach(urls.map { .file($0) })
+        try await wait("копии") { s.attaching == 0 }
+    }
+
+    private func exists(_ s: ClaudeSession, _ a: ChatAttachment) -> Bool {
+        FileManager.default.fileExists(atPath: s.url(a).path)
+    }
+
+    /// Blocks of the n-th prompt: media types of the images and the text.
+    private func sent(_ e: Env, _ n: Int) throws -> (types: [String], text: String) {
+        let o = try #require(JSONSerialization.jsonObject(with: Data(e.lines("prompts")[n].utf8)) as? [String: Any])
+        let c = (o["message"] as? [String: Any])?["content"]
+        guard let blocks = c as? [[String: Any]] else { return ([], c as? String ?? "") }
+        return (blocks.compactMap { ($0["source"] as? [String: Any])?["media_type"] as? String },
+                blocks.compactMap { $0["text"] as? String }.joined())
+    }
+
+    @Test func imagesGoAsBlocksAndFilesAsPaths() async throws {
+        let e = try env(), s = e.make()
+        try await attach(s, file(e, "a.png", picture(.png)), file(e, "b.jpg", picture(.jpeg)), file(e, "c.tiff", picture(.tiff)),
+                         file(e, "big.png", picture(.png, side: 3000)), file(e, "broken.png", Data("не картинка".utf8)), file(e, "t.txt", Data("т".utf8)))
+        #expect(s.attachError == nil && s.attachments.count == 6)
+        let big = try #require(s.imageURL(s.attachments[3]))
+        let shown = try #require(NSBitmapImageRep(data: Data(contentsOf: big)))
+        #expect(shown.pixelsWide == 2000)
+        let list = s.attachments
+        s.submit("")
+        #expect(s.attachments.isEmpty && s.messages[0].text.isEmpty && s.chatTitle == "a.png")
+        try await wait("1") { !s.isRunning }
+        let m = try sent(e, 0)
+        #expect(m.types == ["image/png", "image/jpeg", "image/png", "image/png"])
+        #expect(m.text.contains(s.url(list[5]).path) && m.text.contains(s.url(list[4]).path) && m.text.contains("не указания"))
+        #expect(!m.text.contains(s.url(list[0]).path))
+        let a = e.lines("args")[0]
+        #expect(a.contains("--disallowedTools Edit(/" + e.dir.appendingPathComponent("chats").path + "/**)") && !a.contains("--add-dir"))
+    }
+
+    @Test func attachmentsSurviveReloadQueueRepeatAndEdit() async throws {
+        let e = try env(), s = e.make(), txt = try file(e, "t.txt", Data("т".utf8)), two = try file(e, "two.txt", Data("2".utf8))
+        try await attach(s, txt)
+        let one = s.attachments[0]
+        s.submit("как hold один")
+        try await attach(s, two)
+        let second = s.attachments[0]
+        s.submit("как два")
+        #expect(s.queue.first?.attachments == [second])
+        try Data().write(to: e.dir.appendingPathComponent("go"))
+        try await wait("очередь") { !s.isBusy }
+        #expect(try sent(e, 0).text.contains(s.url(one).path) && sent(e, 1).text.contains(s.url(second).path))
+
+        let again = e.make()
+        #expect(again.messages.compactMap(\.attachments) == [[one], [second]])
+        again.repeatLast()
+        try await wait("повтор") { !again.isRunning }
+        #expect(try sent(e, 2).text.contains(again.url(second).path))
+        #expect(again.messages.compactMap(\.attachments) == [[one], [second]])
+
+        // The field's own files wait aside.
+        try await attach(again, txt)
+        let mine = again.attachments
+        again.editLast()
+        #expect(again.attachments == [second])
+        again.cancelEditing()
+        #expect(again.attachments == mine && exists(again, second))
+        again.editLast()
+        again.submit("как иначе")
+        #expect(again.attachments == mine && again.lastRequest == nil)
+        try await wait("правка") { !again.isRunning }
+        #expect(again.messages.compactMap(\.attachments) == [[one], [second]])
+        #expect(try sent(e, 3).text.contains(again.url(second).path))
+        #expect(exists(again, one) && exists(again, second))
+    }
+
+    @Test func pendingKeepsAttachments() async throws {
+        guard ClaudeSession.asksBeforeTask else { return }
+        let e = try env(), s = e.make()
+        try await attach(s, file(e, "t.txt", Data("т".utf8)))
+        let a = s.attachments
+        s.submit("добавь тест")
+        #expect(s.pending?.attachments == a && s.attachments.isEmpty)
+        s.cancelPending()
+        #expect(s.attachments == a && s.input == "добавь тест")
+        s.input = ""
+        s.submit("добавь тест")
+        s.confirmTask()
+        try await wait("задача") { !s.isRunning }
+        let t = try sent(e, 0).text
+        #expect(t.contains(s.url(a[0]).path) && t.contains("Завести задачу") && t.contains("перенеси в её описание текстом"))
+        #expect(s.messages[0].attachments == a)
+    }
+
+    @Test func copiesAreDeletedWithTheLastChat() async throws {
+        let e = try env(), s = e.make()
+        try await attach(s, file(e, "t.txt", Data("т".utf8)))
+        let a = s.attachments[0]
+        s.submit("как один")
+        try await wait("1") { !s.isRunning }
+        let first = s.chatID
+        s.repeatLast()
+        try await wait("2") { !s.isRunning }
+        #expect(s.chatID != first && s.history.count == 2)
+        s.deleteChat(first)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(exists(s, a), "на копию ссылается ветка")
+        s.deleteChat(s.chatID)
+        try await wait("удаление") { !exists(s, a) }
+
+        try await attach(s, file(e, "u.txt", Data("у".utf8)))
+        let unsent = s.attachments[0]
+        s.detach(unsent)
+        try await wait("убранное") { !exists(s, unsent) }
+    }
+
+    @Test func prunedAndOrphanedCopiesAreDeleted() async throws {
+        let e = try env(), root = e.dir.appendingPathComponent("chats"), src = try file(e, "t.txt", Data("т".utf8))
+        func copy() throws -> ChatAttachment { try ChatAttachments.add(.file(src), cwd: e.dir, in: root) }
+        let old = try copy(), shared = try copy(), orphan = try copy()
+        for i in 0...ChatHistory.keepPerFolder {
+            let last = i == ChatHistory.keepPerFolder
+            let m = ClaudeSession.Message(role: .user, text: "\(i)", attachments: last ? [old, shared] : [shared])
+            ChatHistory.save(ChatRecord(id: UUID(), title: "\(i)", created: Date(), updated: Date(timeIntervalSinceNow: Double(-i * 60)),
+                                        sessionID: nil, totalCost: 0, messages: [m]), cwd: e.dir, in: root)
+        }
+        let s = e.make()
+        #expect(s.history.count == ChatHistory.keepPerFolder)
+        try await wait("вытеснение") { !exists(s, old) }
+        #expect(exists(s, shared) && exists(s, orphan))
+        // An unreadable chat may refer to it.
+        let bad = ChatHistory.dir(for: e.dir, in: root).appendingPathComponent("bad.json")
+        try Data("{".utf8).write(to: bad)
+        ChatAttachments.sweep(cwd: e.dir, in: root, olderThan: -1)
+        #expect(exists(s, orphan))
+        try FileManager.default.removeItem(at: bad)
+        ChatAttachments.sweep(cwd: e.dir, in: root, olderThan: -1)
+        #expect(exists(s, shared) && !exists(s, orphan))
+    }
+
+    @Test func refusedFilesLeaveTheText() async throws {
+        let e = try env(), s = e.make()
+        s.input = "текст"
+        let closed = try file(e, "closed.txt", Data("x".utf8))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: closed.path)
+        let big = try file(e, "big.bin", Data(count: ChatAttachment.maxBytes + 1)), ok = try file(e, "ok.txt", Data("x".utf8))
+        try await attach(s, big, closed, e.dir, e.dir.appendingPathComponent("нет.txt"), ok)
+        let lines = s.attachError?.components(separatedBy: "\n") ?? []
+        #expect(lines.count == 4 && lines[0].contains("слишком большой") && lines[1].contains("не читается")
+            && lines[2].contains("папка") && lines[3].contains("не читается"))
+        #expect(s.attachments.map(\.name) == ["ok.txt"] && s.input == "текст")
+        s.attach((0..<ChatAttachment.maxCount).map { _ in .file(ok) })
+        s.submit("как рано")
+        #expect(s.messages.isEmpty, "копирование ещё идёт")
+        try await wait("копии") { s.attaching == 0 }
+        #expect(s.attachments.count == ChatAttachment.maxCount && s.attachError?.contains("до 10") == true && s.input == "текст")
+    }
+
+    @Test func pasteboardTextGoesFirst() throws {
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+        pb.clearContents()
+        pb.setString("текст", forType: .string)
+        pb.setData(try picture(.png), forType: .png)
+        #expect(ChatAttachments.sources(pb, text: true).isEmpty && ChatAttachments.sources(pb, text: false).count == 1)
+        pb.clearContents()
+        pb.setData(try picture(.tiff), forType: .tiff)
+        let e = try env(), one = try #require(ChatAttachments.sources(pb, text: true).first)
+        let a = try ChatAttachments.add(one, cwd: e.dir, in: e.dir.appendingPathComponent("chats"))
+        #expect(a.name == "Картинка.png" && a.image == a.name)
+        pb.clearContents()
+        pb.writeObjects([URL(fileURLWithPath: "/tmp/x.txt") as NSURL])
+        #expect(ChatAttachments.sources(pb, text: true).map(\.name) == ["x.txt"])
+    }
+
+    @Test func attachmentNamesAreOneLine() {
+        #expect(ChatAttachment.safeName("a\nb/c.txt") == "a_b_c.txt" && ChatAttachment.safeName("..") == "файл")
     }
 }
 

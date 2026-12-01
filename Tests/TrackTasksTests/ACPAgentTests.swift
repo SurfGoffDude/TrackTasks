@@ -209,7 +209,7 @@ import TrackTasksCore
         return j
     }
     private func git() {
-        for a in [["init", "-q", "-b", "tracktasks/x"], ["config", "user.name", "t"], ["config", "user.email", "t@t"], ["config", "commit.gpgsign", "false"],
+        for a in [["init", "-q", "-b", "tracktasks/x", TestGit.template],
                   ["commit", "-q", "--allow-empty", "-m", "base"]] { #expect(Worktrees.git(a, in: wt).ok) }
     }
     private func fake() -> FakeAgent { FakeAgent("acp", ACPAgent().capabilities) }
@@ -265,7 +265,7 @@ import TrackTasksCore
         let a = fake(), q = queue([a]), j = job()
         q.add(j)
         try await wait { a.runs.first?.request != nil }
-        #expect(a.runs[0].request?.acp == command && j.acp == command && a.runs[0].request?.bypassPermissions == false)
+        #expect(a.runs[0].request?.acp == command && j.acp == command && a.runs[0].request?.permissionMode == .ask)
         a.runs[0].finish { $0.stopped = true }
     }
 
@@ -340,7 +340,7 @@ import TrackTasksCore
         try await wait { a.runs.first?.request != nil }
         let run = a.runs[0]
         run.onPermission?(AgentPermission(id: "1", tool: "Bash", title: "rm"))
-        #expect(run.answers.isEmpty && j.permissions.count == 1 && run.request?.bypassPermissions == false)
+        #expect(run.answers.isEmpty && j.permissions.count == 1 && run.request?.permissionMode == .ask)
         run.finish { $0.stopped = true }
     }
 

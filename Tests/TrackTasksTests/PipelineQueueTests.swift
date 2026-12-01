@@ -19,8 +19,7 @@ import TrackTasksCore
         try Data("old\n".utf8).write(to: main.appendingPathComponent("a.txt"))
         try Data("---\nverify: \"true\"\n---\n".utf8).write(to: main.appendingPathComponent("about.md"))
         try Data("---\ntitle: \"x\"\nstatus: done\n---\n\nтекст\n".utf8).write(to: task)
-        for a in [["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"],
-                  ["config", "commit.gpgsign", "false"], ["add", "-A"], ["commit", "-q", "-m", "base"]] {
+        for a in [["init", "-q", "-b", "main", TestGit.template], ["add", "-A"], ["commit", "-q", "-m", "base"]] {
             #expect(Worktrees.git(a, in: main).ok)
         }
     }
@@ -138,14 +137,14 @@ import TrackTasksCore
         #expect(!j.pipelineOpen && q.mergeable.count == 1)
     }
 
-    @Test func sameAgentFixContinuesItsSession() async throws {
+    @Test func sameAgentFixIsANewSession() async throws {
         defer { cleanUp() }
         let q = queue(), (j, r1) = try await upToReview(q, flow())
         r1.finish(session: "r") { $0.resultText = "ВЕРДИКТ: ПРАВКИ" }
         let fix = try await run(codex, 1)
-        #expect(fix.request?.resume == "codex-1")
+        #expect(fix.request?.resume == nil)
         // Nothing changed: the person decides.
-        fix.finish(session: "codex-1")
+        fix.finish(session: "codex-2")
         try await wait("остановка") { j.pipeline?.gate != nil }
         #expect(j.pipeline?.gate?.reason.contains("не изменил код") == true)
     }
@@ -219,6 +218,42 @@ import TrackTasksCore
         _ = try await run(claude, 1)
         claude.runs[1].finish { $0.stopped = true }
         try await wait("остановка") { k.pipeline?.gate != nil }
+    }
+
+    /// All steps by one agent.
+    @Test func stepsOfOneAgentShareNoSession() async throws {
+        defer { cleanUp() }
+        let q = queue(), j = start(q, flow { $0.steps[0].stop = Workflow.Stop.none; $0.steps[1].agent = "claude"; $0.steps[3].agent = "claude" })
+        try plan(try await run(claude, 0))
+        let code = try await run(claude, 1)
+        try edit(code, "half")
+        code.finish(session: "code") { $0.stopped = true }
+        try await wait("стоп") { j.state == .cancelled }
+        // «↻» of the same step goes on in its session.
+        q.retry(j)
+        let k = try #require(q.jobs.last), again = try await run(claude, 2)
+        #expect(again.request?.resume == "code")
+        again.finish(session: "code")
+        let review = try await run(claude, 3)
+        review.finish(session: "r") { $0.resultText = "ВЕРДИКТ: ПРАВКИ" }
+        let fix = try await run(claude, 4)
+        #expect([code, review, fix].allSatisfy { $0.request?.resume == nil } && k.sessionID == "code")
+        fix.finish { $0.stopped = true }
+        try await wait("остановка") { k.pipeline?.gate != nil }
+    }
+
+    @Test func codeNeverGetsTheSessionOfARepeatedPlan() async throws {
+        defer { cleanUp() }
+        let q = queue(), j = start(q, flow { $0.steps[1].agent = "claude" })
+        try plan(try await run(claude, 0))
+        try await wait("план") { j.awaitingPlan && j.state == .pending }
+        // As after an earlier visit of the code.
+        j.pipeline?.visits[1] = 1
+        q.approvePlan(j)
+        let code = try await run(claude, 1)
+        #expect(code.request?.resume == nil)
+        code.finish { $0.stopped = true }
+        try await wait("стоп") { j.state == .cancelled }
     }
 
     @Test func reviewerMustNotChangeCode() async throws {

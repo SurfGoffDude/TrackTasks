@@ -56,13 +56,14 @@ enum Activity {
         guard let e = fm.enumerator(at: root, includingPropertiesForKeys: Array(keys),
                                     options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return nil }
         let prefix = root.path.count + 1
+        let hasDumps = SessionDumpFolder.isOwned(project: root.path)
         var newest: Date?
         var seen = 0
         for case let url as URL in e {
             seen += 1
             if seen > maxEntries { break }
             let rel = url.path.count > prefix ? String(url.path.dropFirst(prefix)) : ""
-            if rel == "tasks" { e.skipDescendants(); continue }
+            if rel == "tasks" || (hasDumps && rel == SessionDumpFolder.name) { e.skipDescendants(); continue }
             if rel == "about.md" || SpecDoc.isSpec(rel) { continue }
             guard let v = try? url.resourceValues(forKeys: keys) else { continue }
             if v.isDirectory == true {
@@ -100,9 +101,10 @@ enum Git {
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         Log.git.process("git", project: url.lastPathComponent, command: args.joined(separator: " "))
+        let waitForExit = p.exitWaiter()
         do { try p.run() } catch { return nil }
         let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        waitForExit()
         guard p.terminationStatus == 0 else { return nil }
         return String(data: data, encoding: .utf8)
     }
@@ -221,6 +223,12 @@ enum GitInit {
         let gi = url.appendingPathComponent(".gitignore")
         var ignore = (try? String(contentsOf: gi, encoding: .utf8)) ?? ""
         if ignore.isEmpty { ignore = defaultIgnore }
+        // Session dumps: their own .gitignore hides them too.
+        let dumps = "/\(SessionDumpFolder.name)/"
+        if SessionDumpFolder.isOwned(project: url.path), !ignore.split(whereSeparator: \.isNewline).contains(Substring(dumps)) {
+            if !ignore.hasSuffix("\n") { ignore += "\n" }
+            ignore += dumps + "\n"
+        }
         let risky = riskyFiles(url)
         if !risky.isEmpty {
             if !ignore.hasSuffix("\n") { ignore += "\n" }
@@ -248,6 +256,7 @@ enum GitInit {
         let dataWords = ["user", "customer", "client", "dump", "backup", "export", "personal", "phone", "email", "passport"]
         let dataExt: Set<String> = ["csv", "tsv", "sql", "sqlite", "sqlite3", "db", "xlsx", "xls", "json", "bak", "dump"]
         let prefix = root.path.count + 1
+        let hasDumps = SessionDumpFolder.isOwned(project: root.path)
         var out: [String] = []
         var seen = 0
         for case let f as URL in e {
@@ -256,7 +265,7 @@ enum GitInit {
             guard let v = try? f.resourceValues(forKeys: Set(keys)) else { continue }
             let name = f.lastPathComponent.lowercased()
             if v.isDirectory == true {
-                if skip.contains(f.lastPathComponent) { e.skipDescendants() }
+                if skip.contains(f.lastPathComponent) || (hasDumps && f.path.dropFirst(prefix) == SessionDumpFolder.name) { e.skipDescendants() }
                 continue
             }
             if name.hasPrefix(".env") && name != ".env.example" { continue } // already in default .gitignore

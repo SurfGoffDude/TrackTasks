@@ -5,7 +5,7 @@ import TrackTasksCore
 struct ClaudeAgent: Agent {
     let id = AgentID.claude
     let title = "Claude"
-    let capabilities: AgentCapabilities = [.resume, .fork, .resumeAt, .permissions, .isolation, .autoModel, .cost, .guardedLimit, .bypass, .container, .images]
+    let capabilities: AgentCapabilities = [.resume, .fork, .resumeAt, .permissions, .isolation, .autoModel, .cost, .guardedLimit, .bypass, .container, .images, .autoMode]
 
     func makeRun() -> any AgentRun { ClaudeProcess() }
 }
@@ -22,7 +22,7 @@ extension ClaudeOptions {
         case .answer: []
         }
         self.init(cwd: r.cwd, prompt: r.prompt, systemPrompt: r.systemPrompt, model: r.model,
-                  resume: r.resume, fork: r.fork, resumeAt: r.resumeAt, bypassPermissions: r.bypassPermissions,
+                  resume: r.resume, fork: r.fork, resumeAt: r.resumeAt, permissionMode: r.permissionMode,
                   allowedTools: tools, addDirs: r.addDirs, isolated: r.isolated,
                   tools: r.access == .answer ? [] : nil, images: r.images)
     }

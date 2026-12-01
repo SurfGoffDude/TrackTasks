@@ -17,8 +17,7 @@ import TrackTasksCore
         try FileManager.default.createDirectory(at: task.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("---\ntitle: \"x\"\nstatus: doing\n---\n\nтекст задачи\n\n## План\n\n1. шаг плана\n".utf8).write(to: task)
         try Data("old\n".utf8).write(to: main.appendingPathComponent("a.txt"))
-        for a in [["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"],
-                  ["config", "commit.gpgsign", "false"], ["add", "-A"], ["commit", "-q", "-m", "base"],
+        for a in [["init", "-q", "-b", "main", TestGit.template], ["add", "-A"], ["commit", "-q", "-m", "base"],
                   ["worktree", "add", "-q", "-b", "tracktasks/x", wt.path]] { git(a) }
         try Data("edited\n".utf8).write(to: wt.appendingPathComponent("a.txt"))
         try Data("fresh\n".utf8).write(to: wt.appendingPathComponent("new.txt"))

@@ -54,10 +54,8 @@ extension JobQueue {
         return true
     }
 
-    /// A fix continues the task's own claude session (it already knows the project and the change),
-    /// when that session ran in the same folder — claude keeps sessions per working directory.
-    /// Another agent's fix starts anew.
-    func fixSession(_ job: Job) -> String? {
+    /// The repair of a merge check continues the task's own session when it ran in the same folder.
+    func mergeFixSession(_ job: Job) -> String? {
         guard capabilities(job).contains(.resume), job.resumeSession == nil, let parent = self.job(job.parentID), parent.rewind == nil, parent.agentID == job.agentID, parent.server == job.server, parent.acp == job.acp, let sid = parent.sessionID,
               parent.runDir.standardizedFileURL.path == job.runDir.standardizedFileURL.path else { return nil }
         job.log.append("⚙︎ Продолжает сессию задачи (--resume \(sid.prefix(8))…)")

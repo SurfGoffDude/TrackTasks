@@ -52,7 +52,7 @@ import Testing
         let ask = ["--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio"]
         #expect(ClaudeArgs.run(systemPrompt: "S", model: "", allowedTools: ["Read", "Edit"])
             == head + ask + ["--allowedTools", "Read,Edit", "--append-system-prompt", "S"])
-        #expect(ClaudeArgs.run(systemPrompt: "S", model: "opus", allowedTools: ["Read"], bypassPermissions: true, resume: "id",
+        #expect(ClaudeArgs.run(systemPrompt: "S", model: "opus", allowedTools: ["Read"], permissionMode: .bypass, resume: "id",
                                fork: true, resumeAt: "m", addDirs: ["/a", "/b"], isolated: true)
             == head + ["--dangerously-skip-permissions", "--allowedTools", "Read", "--append-system-prompt", "S", "--model", "opus",
                        "--resume", "id", "--fork-session", "--resume-session-at", "m", "--add-dir", "/a", "--add-dir", "/b"] + ClaudeArgs.isolation)

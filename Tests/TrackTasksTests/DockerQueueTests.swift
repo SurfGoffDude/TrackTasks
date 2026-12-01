@@ -106,6 +106,28 @@ struct DockerQueueTests {
         j.worktree = nil
     }
 
+    /// There is no history in the container: the fix, a new session, gets the diff as a file.
+    @Test func fixGetsTheDiff() async throws {
+        let h = try host("""
+        echo new > a.txt
+        read line
+        case "$line" in *"Исправь замечания"*) cp \(DockerAgentRun.reviewDiff) seen.txt; case "$line" in *\(DockerAgentRun.reviewDiff)*) echo told >> seen.txt;; esac;; esac
+        """)
+        let q = queue(h), j = job()
+        defer { clean(j) }
+        q.add(j)
+        try await wait("код и ревью") { q.jobs.allSatisfy { !$0.isActive } }
+        j.review = "замечание"
+        q.requestFix(j)
+        try await wait("фикс") { q.jobs.contains { $0.kind == .fix } && q.jobs.allSatisfy { !$0.isActive } }
+        let fix = try #require(q.jobs.last { $0.kind == .fix })
+        #expect(fix.state == .done, "\(fix.lastLine) \(fix.log)")
+        let w = try #require(j.worktree)
+        let seen = try String(contentsOf: w.path.appendingPathComponent("seen.txt"), encoding: .utf8)
+        #expect(seen.contains("+new") && seen.hasSuffix("told\n"))
+        #expect(!FileManager.default.fileExists(atPath: w.path.appendingPathComponent(DockerAgentRun.reviewDiff).path))
+    }
+
     @Test func mergeCheckRunsInContainer() async throws {
         let q = queue(try host("echo new > a.txt")), j = job()
         defer { clean(j) }

@@ -16,7 +16,7 @@ public enum TaskFiles {
     public static func isValid(_ path: String) -> Bool { parts(path) != nil }
 
     /// What can be written to `files: […]` and read back unchanged.
-    static func isWritable(_ path: String) -> Bool {
+    public static func isWritable(_ path: String) -> Bool {
         isValid(path) && !path.contains { ",\"#".contains($0) || $0.isNewline }
             && path == path.trimmingCharacters(in: .whitespaces)
     }

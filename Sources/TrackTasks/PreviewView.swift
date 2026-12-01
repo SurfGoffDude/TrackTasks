@@ -49,10 +49,12 @@ struct PreviewView: View {
         }
         .navigationTitle(job.map { "Превью: \($0.title)" } ?? "Превью")
         .task(id: attempt) { await open() }
+        .onAppear { DevServers.shared.setPreview(target.server, open: true) }
         .onChange(of: server?.isRunning) { _, on in if on != true { page?.close("Сервер остановлен") } }
         .onChange(of: server?.port) { page?.close("Сервер сменил порт — открой страницу заново") }
         .onDisappear {
             page?.close("Окно закрыто")
+            DevServers.shared.setPreview(target.server, open: false)
             store.jobs.previews.save(target.job)
         }
     }

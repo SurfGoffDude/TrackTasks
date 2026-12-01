@@ -47,6 +47,26 @@ struct RoundTripTests {
         #expect(Codec.serialize(t, updating: Self.sample) == Self.sample)
     }
 
+    @Test func frozenField() {
+        let url = URL(fileURLWithPath: "/p/tasks/x.md")
+        let text = Self.sample.replacingOccurrences(of: "size: m\n", with: "size: m          # объём\nсвоё: поле\n")
+        var t = Codec.task(from: text, url: url)
+        #expect(!t.frozenMark)
+        t.frozenMark = true
+        let on = Codec.serialize(t, updating: text)
+        #expect(on == text.replacingOccurrences(of: "\n---\n\nОписание", with: "\nfrozen: true\n---\n\nОписание"))
+        t = Codec.task(from: on, url: url)
+        #expect(t.isFrozen && !t.problems.contains { $0.kind == .field("frozen") })
+        let bad = Codec.task(from: on.replacingOccurrences(of: "frozen: true", with: "frozen: ture"), url: url)
+        #expect(!bad.isFrozen && bad.problems.contains { $0.kind == .field("frozen") })
+        t.frozenMark = false
+        #expect(Codec.serialize(t, updating: on) == text)
+        t.status = .done
+        t.frozenMark = true
+        #expect(!t.isFrozen && Codec.serialize(t).contains("\nfrozen: true\n"))
+        #expect(Codec.task(from: text.replacingOccurrences(of: "size: m ", with: "frozen: true # до релиза\nsize: m "), url: url).isFrozen)
+    }
+
     @Test func automationField() {
         let url = URL(fileURLWithPath: "/p/tasks/x.md")
         let text = Self.sample.replacingOccurrences(of: "depends: [", with: "automation: 20261124-090000-a.md\ndepends: [")

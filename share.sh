@@ -13,6 +13,7 @@ ditto "$BIN/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 cp Info.plist "$APP/Contents/"
 tools/stamp-version.sh "$APP/Contents/Info.plist" >/dev/null
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/Resources/office" && cp Resources/office/office_reader.py Resources/office/requirements.lock "$APP/Contents/Resources/office/"
 codesign --force --sign - "$APP" >/dev/null
 cp "share/Как установить.md" "$OUT/"
 ZIP="build/TrackTasks.zip"

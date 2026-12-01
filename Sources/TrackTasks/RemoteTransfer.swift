@@ -202,9 +202,10 @@ enum RemoteTransfer {
                 p.standardOutput = out
                 p.standardError = FileHandle.nullDevice
                 p.standardInput = FileHandle.nullDevice
+                let waitForExit = p.exitWaiter()
                 try p.run()
                 merged = out.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
+                waitForExit()
                 guard p.terminationStatus == 0 else { return .conflict(remote) }
             }
             do {

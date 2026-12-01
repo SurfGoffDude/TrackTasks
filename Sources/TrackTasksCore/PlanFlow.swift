@@ -11,9 +11,6 @@ public enum PlanFlow {
     /// «Одобрить»: only a waiting plan can be approved.
     public static func approve(_ p: Phase?) -> Phase? { p == .awaiting ? .approved : nil }
 
-    /// The approved code run continues the planning session, which ran in the main folder; a worktree run starts fresh.
-    public static func resumesPlanSession(_ p: Phase?, inMainFolder: Bool) -> Bool { p == .approved && inMainFolder }
-
     /// «Доработать»: needs a waiting plan and a non-empty comment; returns the new phase and the trimmed comment.
     public static func rework(_ p: Phase?, comment: String) -> (phase: Phase, feedback: String)? {
         let t = comment.trimmingCharacters(in: .whitespacesAndNewlines)

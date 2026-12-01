@@ -13,8 +13,7 @@ import TrackTasksCore
         main = dir.appendingPathComponent("main")
         try FileManager.default.createDirectory(at: main.appendingPathComponent("tasks"), withIntermediateDirectories: true)
         try Data("old\n".utf8).write(to: main.appendingPathComponent("a.txt"))
-        for a in [["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"],
-                  ["config", "commit.gpgsign", "false"], ["add", "-A"], ["commit", "-q", "-m", "base"]] { #expect(git(a).ok) }
+        for a in [["init", "-q", "-b", "main", TestGit.template], ["add", "-A"], ["commit", "-q", "-m", "base"]] { #expect(git(a).ok) }
     }
     @discardableResult private func git(_ args: [String]) -> Worktrees.Result { Worktrees.git(args, in: main) }
 
@@ -51,7 +50,7 @@ import TrackTasksCore
         let a = agent(), q = queue(a), j = try job(q, source: source)
         q.add(j)
         try await wait { !a.runs.isEmpty }
-        let flag = a.runs.first?.request?.bypassPermissions
+        let flag = a.runs.first?.request.map { $0.permissionMode == .bypass }
         #expect(j.fullAccess == flag)
         a.runs.first?.finish { $0.stopped = true }
         return flag
@@ -81,7 +80,7 @@ import TrackTasksCore
         q.add(j)
         try await wait { !a.runs.isEmpty }
         let run = try #require(a.runs.first)
-        #expect(run.request?.bypassPermissions == true)
+        #expect(run.request?.permissionMode == .bypass)
         // The running process keeps the flag: noted once.
         turnOn(ago: 3601)
         #expect(q.noteOutlived().map(\.id) == [j.id])
@@ -93,9 +92,10 @@ import TrackTasksCore
         // Review, if on, is the second run; the fix is the last one.
         j.review = "замечание"
         q.requestFix(j)
-        try await wait { a.runs.contains { $0.request?.resume == "s1" } }
-        let fix = try #require(a.runs.first { $0.request?.resume == "s1" })
-        #expect(fix.request?.bypassPermissions == false)
+        func isFix(_ r: FakeRun) -> Bool { r.request?.prompt.contains("Исправь замечания") == true }
+        try await wait { a.runs.contains(where: isFix) }
+        let fix = try #require(a.runs.first(where: isFix))
+        #expect(fix.request?.permissionMode == .ask)
         for r in a.runs.dropFirst() { r.finish { $0.stopped = true } }
     }
 
@@ -130,7 +130,7 @@ import TrackTasksCore
         q.add(j)
         try await wait { a.runs.first?.request != nil }
         let run = try #require(a.runs.first)
-        #expect(run.request?.bypassPermissions == false && run.request?.access == .planning)
+        #expect(run.request?.permissionMode == .ask && run.request?.access == .planning)
         let path = try #require(j.taskPath)
         let text = try String(contentsOfFile: path, encoding: .utf8)
         try Data((text + "\n## План\n1. шаг\n").utf8).write(to: URL(fileURLWithPath: path))
@@ -145,7 +145,7 @@ import TrackTasksCore
         try await wait { a.runs.count > 1 }
         #expect(j.planPhase == .approved)
         #expect(j.log.contains { $0.contains("Опасный режим: план одобрен автоматически") })
-        #expect(a.runs.count == 2 && a.runs.last?.request?.bypassPermissions == true)
+        #expect(a.runs.count == 2 && a.runs.last?.request?.permissionMode == .bypass)
         for r in a.runs.dropFirst() { r.finish { $0.stopped = true } }
     }
 
@@ -185,6 +185,8 @@ import TrackTasksCore
         try await wait { !j.isActive }
         #expect(j.state == .failed && j.scriptApproval?.setup == cmd)
         #expect(a.runs.isEmpty && !approved())
+        // The next queue reads the same file: a save still pending there would bring `j` back as waiting, and it would run instead of `k`.
+        q.saveNow()
 
         turnOn()
         let b = agent(), q2 = queue(b), k = try job(q2)

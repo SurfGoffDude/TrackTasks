@@ -7,9 +7,13 @@ struct PlanApprovalCard: View {
     @Environment(Store.self) private var store
     let job: Job
     var showPlan = true
+    /// A long plan is folded until asked for.
+    var foldPlan = false
     var prominent = true
-    @State private var reworking = false
-    @State private var comment = ""
+    @State private var planShown = false
+    private var drafts: PlanDrafts { .shared }
+    private var reworking: Bool { drafts[job.id].reworking }
+    private var comment: String { drafts[job.id].comment }
 
     private var plan: String {
         guard let path = job.taskPath,
@@ -20,18 +24,19 @@ struct PlanApprovalCard: View {
     var body: some View {
         if job.state == .pending, job.awaitingPlan {
             VStack(alignment: .leading, spacing: 8) {
-                if showPlan {
+                if showPlan, foldPlan, !plan.isEmpty {
+                    Button(planShown ? "Скрыть план" : "Показать план") { planShown.toggle() }
+                        .buttonStyle(.glass).controlSize(.small)
+                    if planShown { planText }
+                } else if showPlan {
                     if plan.isEmpty {
                         Text("План лежит в файле задачи («## План»).").font(.caption).foregroundStyle(.secondary)
                     } else {
-                        MarkdownView(text: plan)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
+                        planText
                     }
                 }
                 if reworking {
-                    TextField("Что поправить в плане…", text: $comment, axis: .vertical)
+                    TextField("Что поправить в плане…", text: Binding(get: { comment }, set: { drafts[job.id].comment = $0 }), axis: .vertical)
                         .lineLimit(1...6)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(sendRework)
@@ -47,10 +52,10 @@ struct PlanApprovalCard: View {
                         Button("Отправить", action: sendRework)
                             .buttonStyle(.glass)
                             .disabled(comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("Отмена") { reworking = false; comment = "" }
+                        Button("Отмена") { drafts[job.id] = .init() }
                             .buttonStyle(.glass)
                     } else {
-                        Button("Доработать") { reworking = true }
+                        Button("Доработать") { drafts[job.id].reworking = true }
                             .buttonStyle(.glass)
                             .help("Вернуть план агенту с комментарием")
                     }
@@ -62,7 +67,13 @@ struct PlanApprovalCard: View {
 
     private func sendRework() {
         store.jobs.reworkPlan(job, comment: comment)
-        reworking = false
-        comment = ""
+        drafts[job.id] = .init()
+    }
+
+    private var planText: some View {
+        MarkdownView(text: plan)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
     }
 }

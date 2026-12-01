@@ -209,8 +209,9 @@ private final class RemoteWorker: @unchecked Sendable {
             RemotePaths.translate(s, code: folder.path, main: remote.main.path, remoteCode: work + "/code", remoteProject: work + "/project")
         }
         var o = ClaudeOptions(request)
-        o.bypassPermissions = false
-        let args = ClaudeArgs.run(systemPrompt: there(o.systemPrompt), model: o.model, allowedTools: o.allowedTools, resume: o.resume,
+        o.permissionMode = .ask
+        let args = ClaudeArgs.run(systemPrompt: there(o.systemPrompt), model: o.model, allowedTools: o.allowedTools,
+                                  permissionMode: o.permissionMode, resume: o.resume,
                                   addDirs: [work + "/project"], isolated: o.isolated, tools: o.tools)
         try upload(text: "set -- " + args.map(SSHCommand.quote).joined(separator: " ") + "\n", "argv")
         var vars = "SETUP=\(SSHCommand.quote(remote.setup))\nBRANCH=\(SSHCommand.quote(remote.branch))\n"

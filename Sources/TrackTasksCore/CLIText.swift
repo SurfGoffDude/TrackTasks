@@ -29,7 +29,7 @@ extension CLI {
         --json               JSON в stdout (schema: 1), ошибки тоже; с --watch — документ на строку
         --watch              печатать заново при изменении файлов, до Ctrl-C
         --force              закрыть с невыполненными критериями, допустить дубль названия
-        list показывает открытые задачи; --ready — только todo без незакрытых зависимостей
+        list показывает открытые задачи; --ready — только todo без незакрытых зависимостей и не замороженные
 
         Коды выхода: 0 успех, 1 ошибка чтения/записи, 2 неверные аргументы, 3 не найдено или неоднозначно,
         4 файл изменился с момента чтения или состояние очереди не позволяет,
@@ -76,7 +76,7 @@ extension CLI {
           queue — `action` и `jobs` (list — ещё `paused`; log — `job` и `log`).
         - Ошибка: `{"schema":1,"command":…,"error":{"code":…,"exit":…,"message":…}}`.
         - Поля задачи: file, path, rev, project, title, status, priority, size, agent, created, completed, depends,
-          openDepends (незакрытые), files, repos, verify, checklist и criteria ({done,total}), problems. Пустое значение — null.
+          openDepends (незакрытые), files, repos, verify, frozen, checklist и criteria ({done,total}), problems. Пустое значение — null.
         - Новые поля могут появляться без смены schema; незнакомые пропускай.
 
         ## Коды выхода

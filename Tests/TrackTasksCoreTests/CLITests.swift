@@ -269,6 +269,23 @@ struct CLIWriteTests {
 
 @Suite("tt: reading and JSON")
 struct CLIReadTests {
+    @Test func frozen() throws {
+        let s = try Sandbox()
+        let text = alpha.replacingOccurrences(of: "tags:", with: "frozen: true\ntags:")
+        try s.put(a, text)
+        try s.put(b, alpha.replacingOccurrences(of: "Альфа", with: "Бета"))
+        func tasks(_ r: (code: Int32, out: String)) throws -> [[String: Any]] { try object(r.out)["tasks"] as? [[String: Any]] ?? [] }
+        #expect(try tasks(s.run("list", "--ready", "--json")).compactMap { $0["file"] as? String } == [b])
+        let all = try tasks(s.run("list", "--json"))
+        #expect(all.map { $0["frozen"] as? Bool } == [true, false])
+        #expect((try object(s.run("show", "alpha", "--json").out)["task"] as? [String: Any])?["frozen"] as? Bool == true)
+        #expect(s.run("list").out.contains("заморожена") && s.run("show", "alpha").out.contains("заморожена"))
+        // Not editable, and other edits keep it.
+        #expect(s.run("edit", "alpha", "--frozen", "false").code == 2)
+        #expect(s.run("edit", "alpha", "--status", "doing").code == 0)
+        #expect(try s.read(a).contains("completed:\nfrozen: true\ntags: [x]\n"))
+    }
+
     @Test func listFilters() throws {
         let s = try Sandbox()
         try s.put(a, alpha)

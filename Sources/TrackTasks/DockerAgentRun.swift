@@ -39,11 +39,17 @@ final class DockerAgentRun: AgentRun {
         var exchange: DockerExchange?
     }
 
-    func start(_ request: AgentRequest) throws {
+    static func options(_ request: AgentRequest) -> ClaudeOptions {
         var r = request
         r.cwd = URL(fileURLWithPath: ContainerSpec.workspace, isDirectory: true)
         r.addDirs = []
-        let options = ClaudeOptions(r), place = place
+        // Claude of the image may be too old for it.
+        if r.permissionMode == .auto { r.permissionMode = .ask }
+        return ClaudeOptions(r)
+    }
+
+    func start(_ request: AgentRequest) throws {
+        let options = Self.options(request), place = place
         inner.onEvent = { [weak self] in self?.onEvent?($0) }
         inner.onTurnStarted = { [weak self] in self?.onTurnStarted?() }
         inner.onPermission = { [weak self] p in

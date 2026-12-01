@@ -18,7 +18,7 @@ struct TaskGraphView: View {
                                       parked: project.dependencyNodes.filter { $0.value.parked != nil })
         let hasMilestones = project.tasks.contains { !$0.milestone.isEmpty }
         let byName = Dictionary(project.tasks.map { ($0.fileName, $0) }, uniquingKeysWith: { a, _ in a })
-        let pending = project.tasks.filter { filter.matches($0) && $0.status != .done && store.jobs.job(forTask: $0.id) == nil }
+        let pending = project.tasks.filter { filter.matches($0) && $0.status != .done && !$0.isFrozen && store.jobs.job(forTask: $0.id) == nil }
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
                 Toggle("Готовые", isOn: $showDone)
@@ -79,6 +79,8 @@ struct TaskGraphView: View {
         HStack(spacing: 10) {
             legendItem("можно брать", "play.circle.fill", .green)
             legendItem("ждёт depends", "lock.fill", .orange)
+            legendItem(Freeze.badge.lowercased(), "snowflake", FrozenLook.color)
+            legendItem("ждёт замороженную", "snowflake.circle", FrozenLook.color)
             legendItem("ошибка", "exclamationmark.octagon.fill", .red)
         }
         .font(.caption)
@@ -205,8 +207,9 @@ struct GraphNodeCard: View {
                     .strokeBorder(borderColor, lineWidth: node.state == .ready && !selected ? 1 : 2)
             }
         }
+        .frozenLook(node.frozen, radius: 12)
         .opacity(node.state == .done ? 0.5 : 1)
-        .help(task.fileName)
+        .help(node.frozen ? "\(task.fileName)\n\(Freeze.queueHint)" : task.fileName)
     }
 
     private var borderColor: Color {
@@ -218,8 +221,12 @@ struct GraphNodeCard: View {
     @ViewBuilder
     private var stateLabel: some View {
         switch node.state {
+        case _ where node.frozen:
+            FrozenBadge()
         case .ready:
             Label("можно брать", systemImage: "play.circle.fill").foregroundStyle(.green)
+        case .blocked where node.behindFrozen:
+            Label("ждёт замороженную: \(pendingDepends)", systemImage: "snowflake.circle").foregroundStyle(FrozenLook.color)
         case .blocked:
             Label("ждёт: \(pendingDepends)", systemImage: "lock.fill").foregroundStyle(.orange)
         case .done:

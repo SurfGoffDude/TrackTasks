@@ -254,13 +254,13 @@ extension JobQueue {
             guard r.ok else {
                 failed = true
                 error = "\(p.repoName): \(r.message)"
-                p.worktreeNote = "Не удалось закоммитить: \(r.message)"
+                p.worktreeNote = "\(Self.commitFailed): \(r.message)"
                 continue
             }
             p.rolledBack = ""
             p.mergeArtifacts = []
             if r.out == "nothing" {
-                if !p.committed { p.worktreeNote = "Код не изменился" }
+                if !p.committed { p.worktreeNote = Self.nothingChanged }
                 continue
             }
             changed = true
@@ -281,6 +281,7 @@ extension JobQueue {
         task.worktreeBusy = true
         Terminals.shared.closeAll(task.id)
         let teardown = dangerTeardown(task)
+        await flushSessions(task.members)
         for m in task.members {
             guard let w = m.worktree else { continue }
             let artifacts = m.mergeArtifacts, own = m.owner == nil
@@ -322,11 +323,11 @@ extension ClaudePrompts {
     }
 
     /// Where else to look for the task's changes.
-    @MainActor static func reposDiff(_ task: Job) -> String {
+    @MainActor static func reposDiff(_ task: Job, _ what: String = "проверь их тоже (в замечаниях указывай репозиторий)") -> String {
         let lines = task.parts.compactMap { p in
             p.worktree.map { "- \(p.repoName): `git -C '\($0.path.path)' diff \(p.baseCommit.prefix(12))..HEAD`" }
         }
-        return lines.isEmpty ? "" : "\nЗадача меняет и другие репозитории, проверь их тоже (в замечаниях указывай репозиторий):\n" + lines.joined(separator: "\n")
+        return lines.isEmpty ? "" : "\nЗадача меняет и другие репозитории, \(what):\n" + lines.joined(separator: "\n")
     }
 
     static func inRepo(_ name: String, _ folder: String) -> String {

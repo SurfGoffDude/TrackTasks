@@ -21,8 +21,7 @@ import TrackTasksCore
         task = main.appendingPathComponent("tasks/20261124-000000-x.md")
         try FileManager.default.createDirectory(at: task.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("old\n".utf8).write(to: main.appendingPathComponent("a.txt"))
-        for args in [["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"],
-                     ["config", "commit.gpgsign", "false"], ["add", "-A"], ["commit", "-q", "-m", "base"]] {
+        for args in [["init", "-q", "-b", "main", TestGit.template], ["add", "-A"], ["commit", "-q", "-m", "base"]] {
             #expect(Worktrees.git(args, in: main).ok)
         }
         try write("")

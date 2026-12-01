@@ -5,7 +5,7 @@ import Foundation
 public struct CLI {
     public static let schema = 1
     /// The only place with the version: tools/stamp-version.sh puts it into the app's Info.plist.
-    public static let version = "1.1.1"
+    public static let version = "1.2.0"
 
     public var cwd: URL
     public var root: URL
@@ -405,7 +405,7 @@ public struct CLI {
             "title": t.title, "status": t.status.rawValue, "priority": t.priority.rawValue,
             "size": orNull(t.size), "agent": orNull(t.agent), "created": orNull(t.created), "completed": orNull(t.completed),
             "parent": orNull(t.parent), "depends": t.depends, "openDepends": ctx.openDepends(t), "files": t.files, "repos": t.repos,
-            "verify": orNull(t.verify),
+            "verify": orNull(t.verify), "frozen": t.isFrozen,
             "checklist": progress(MD.checklist(t.body)), "criteria": progress(MD.checklist(t.body, in: .criteria)),
             "problems": t.problems.map(\.message),
         ]
@@ -424,6 +424,7 @@ public struct CLI {
         let items = MD.checklist(t.body) + MD.checklist(t.body, in: .criteria)
         if !items.isEmpty { tags.append("\(items.filter(\.done).count)/\(items.count)") }
         if t.status != .done, !ctx.openDepends(t).isEmpty { tags.append("ждёт \(ctx.openDepends(t).count)") }
+        if t.isFrozen { tags.append("заморожена") }
         if !t.problems.isEmpty { tags.append("проблем: \(t.problems.count)") }
         return clean("\(mark) \(project ? ctx.name + ": " : "")\(t.title) (\(tags.joined(separator: ", "))) \(t.fileName)") + "\n"
     }
@@ -455,7 +456,7 @@ public struct CLI {
     private func list(_ args: CLIArgs) throws -> Output {
         let all = try contexts(args)
         var picked = try matching(args, all, defaultStatuses: [.todo, .doing])
-        if args.has("ready") { picked = picked.filter { $0.1.item.status == .todo && $0.0.openDepends($0.1.item).isEmpty } }
+        if args.has("ready") { picked = picked.filter { $0.1.item.status == .todo && !$0.1.item.isFrozen && $0.0.openDepends($0.1.item).isEmpty } }
         let text = picked.map { line($0.1, $0.0, project: args.has("all")) }.joined()
         return output(all, picked, text: text.isEmpty ? "Задач нет\n" : text)
     }
@@ -518,6 +519,7 @@ public struct CLI {
         var s = "\(t.title)\n\(f.url.path)\nrev: \(f.rev)\n"
         s += "\(t.status.rawValue), \(t.priority.rawValue)\(t.size.isEmpty ? "" : ", " + t.size), создана \(t.created)"
         s += (t.completed.isEmpty ? "" : ", закрыта \(t.completed)") + "\n"
+        if t.isFrozen { s += "заморожена: фоновые агенты её не выполняют\n" }
         let open = Set(ctx.openDepends(t))
         if !t.parent.isEmpty { s += "часть задачи: \(t.parent)\n" }
         for d in t.depends { s += "зависит от: \(d)\(open.contains(d) ? "" : " (готово)")\n" }

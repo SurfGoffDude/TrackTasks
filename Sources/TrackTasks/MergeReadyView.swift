@@ -15,7 +15,7 @@ struct MergeReadyView: View {
     }
 
     var body: some View {
-        let ready = store.jobs.mergeable
+        let ready = store.jobs.shown(store.jobs.mergeable)
         if !ready.isEmpty {
             DisclosureGroup(isExpanded: $open) {
                 VStack(alignment: .leading, spacing: 8) {

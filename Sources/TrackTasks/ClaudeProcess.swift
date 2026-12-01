@@ -17,7 +17,7 @@ struct ClaudeOptions {
     var fork = false
     /// With `fork`: keep the history only up to this message.
     var resumeAt: String? = nil
-    var bypassPermissions = false
+    var permissionMode = AgentPermissionMode.ask
     var allowedTools: [String]
     /// Extra folders Claude may edit outside cwd (`--add-dir`).
     var addDirs: [URL] = []
@@ -30,13 +30,30 @@ struct ClaudeOptions {
     var fromChat = false
     /// PNG, sent with the prompt.
     var images: [Data] = []
+    /// `--include-partial-messages`: text pieces to `onDelta`. Only the chat shows them.
+    var partial = false
+    /// Sent like `images`; read off the main thread.
+    var imageFiles: [URL] = []
+    /// Folders where edits are forbidden.
+    var readOnlyDirs: [URL] = []
+    /// `ClaudeArgs.restriction`: the «Файлы» chat.
+    var restricted = false
+    /// With `restricted`: JSON of the document reader (OfficeEnv.mcpConfig).
+    var mcpConfig: String? = nil
+    /// Functions of the app for «Главный»; only `chief` sets it. With it the tool, folder and permission options above
+    /// have no effect.
+    var channel: ChiefChannel? = nil
 }
 
 extension ClaudeOptions {
     var arguments: [String] {
-        ClaudeArgs.run(systemPrompt: systemPrompt, model: model, allowedTools: allowedTools,
-                       bypassPermissions: bypassPermissions, resume: resume, fork: fork, resumeAt: resumeAt,
-                       addDirs: addDirs.map(\.path), isolated: isolated, tools: tools)
+        if let channel {
+            return ClaudeArgs.chief(channel, systemPrompt: systemPrompt, model: model, resume: resume, partial: partial)
+        }
+        return ClaudeArgs.run(systemPrompt: systemPrompt, model: model, allowedTools: allowedTools,
+                       permissionMode: permissionMode, resume: resume, fork: fork, resumeAt: resumeAt,
+                       addDirs: addDirs.map(\.path), isolated: isolated, tools: tools, partial: partial,
+                       readOnly: readOnlyDirs.map(\.path), restricted: restricted, mcpConfig: mcpConfig)
     }
 
     static let isolateKey = "isolateBackground"
@@ -50,12 +67,32 @@ extension ClaudeOptions {
     }
 }
 
+extension ClaudeOptions {
+    /// Folder of «Главный»: not a project, and stays the same so that its session can be resumed.
+    static var chiefHome: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("TrackTasks/chief", isDirectory: true)
+    }
+
+    /// «Главный»: no built-in tools, only the app's channel.
+    static func chief(prompt: String, systemPrompt: String, model: String, resume: String? = nil,
+                      channel: ChiefChannel = ChiefChannel(), cwd: URL = chiefHome) throws -> ClaudeOptions {
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        return ClaudeOptions(cwd: cwd, prompt: prompt, systemPrompt: systemPrompt, model: model, resume: resume,
+                             allowedTools: [], isolated: true, tools: [], channel: channel)
+    }
+}
+
 enum ClaudeTools {
     /// Read the project, write only task/about files (enforced by system prompt).
     static let planning = ["Read", "Glob", "Grep", "Write", "Edit",
                            "Bash(git log:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git show:*)", "Bash(ls:*)"]
     /// Background task execution: edit code too.
     static let coding = planning + ["MultiEdit", "TodoWrite"]
+    /// «Файлы»: only reading is pre-approved; writing inside the folder is covered by the permission mode, Bash always asks.
+    static let files = ["Read", "Glob", "Grep"]
+    /// Tools that exist at all in the «Файлы» chat.
+    static let filesAvailable = files + ["Write", "Edit", "Bash"]
 }
 
 enum ClaudeError: LocalizedError {
@@ -74,6 +111,8 @@ final class ClaudeProcess: AgentRun {
     /// Only the chat needs these.
     var onTool: ((ClaudeToolEvent) -> Void)?
     var onContext: ((ClaudeContext) -> Void)?
+    /// A piece of the answer text (only with `partial`); the whole text still comes as `.text`.
+    var onDelta: ((String) -> Void)?
     /// See `ClaudeStream.point`.
     var point: String? { stream.point }
 
@@ -95,6 +134,18 @@ final class ClaudeProcess: AgentRun {
             _ = fcntl(h.fileDescriptor, F_SETNOSIGPIPE, 1)
         }
         func send(_ d: Data) { queue.async { [handle] in try? handle.write(contentsOf: d) } }
+        func send(_ o: ClaudeOptions) {
+            queue.async { [handle] in
+                var images = o.images, prompt = o.prompt
+                for f in o.imageFiles {
+                    if let d = try? Data(contentsOf: f) { images.append(d) } else { prompt += "\n[Одна из картинок не прочиталась.]" }
+                }
+                for m in ClaudeStream.opening(prompt: prompt, images: images) {
+                    guard let d = try? JSONSerialization.data(withJSONObject: m) else { continue }
+                    try? handle.write(contentsOf: d + Data([0x0A]))
+                }
+            }
+        }
         func close() { queue.async { [handle] in try? handle.close() } }
     }
 
@@ -103,7 +154,7 @@ final class ClaudeProcess: AgentRun {
     /// `executable`: a stand-in for claude in tests. `client`: a program that is connected to claude already running
     /// elsewhere with its own arguments.
     func start(_ o: ClaudeOptions, executable: String? = nil, client: Process? = nil) throws {
-        let stream = ClaudeStream(resume: o.resume, fork: o.fork, cwd: o.cwd.path)
+        let stream = ClaudeStream(resume: o.resume, fork: o.fork, cwd: o.cwd.path, permissionMode: o.permissionMode, channel: o.channel)
         stream.onEvent = { [weak self] in self?.onEvent?($0) }
         stream.onPermission = { [weak self] r in
             guard let self else { return }
@@ -117,6 +168,7 @@ final class ClaudeProcess: AgentRun {
         }
         if onTool != nil { stream.onTool = { [weak self] in self?.onTool?($0) } }
         stream.onContext = { [weak self] in self?.onContext?($0) }
+        if o.partial { stream.onDelta = { [weak self] in self?.onDelta?($0) } }
         stream.onTurnStarted = { [weak self] in self?.onTurnStarted?() }
         stream.onLimits = { Limits.shared.update($0) }
         self.stream = stream
@@ -149,6 +201,8 @@ final class ClaudeProcess: AgentRun {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    // Nobody is left to answer: a call in the rest of the output isn't carried out.
+                    self.stream.closeChannel()
                     if !rest.isEmpty { self.stream.consume(rest) }
                     self.stream.consume(Data([0x0A]))
                     self.closeInput()
@@ -163,7 +217,7 @@ final class ClaudeProcess: AgentRun {
         try p.run()
         process = p
         stdin = Input(inp.fileHandleForWriting)
-        for m in ClaudeStream.opening(prompt: o.prompt, images: o.images) { send(m) }
+        stdin?.send(o)
     }
 
     private func local(_ o: ClaudeOptions, _ executable: String?) throws -> Process {
@@ -205,6 +259,7 @@ final class ClaudeProcess: AgentRun {
     }
 
     private func closeInput() {
+        stream.closeChannel()
         stdin?.close()
         stdin = nil
     }

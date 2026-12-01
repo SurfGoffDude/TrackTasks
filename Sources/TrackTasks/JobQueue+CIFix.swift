@@ -86,7 +86,7 @@ extension JobQueue {
               // All failures at once, and logs of a run that still goes can't be read.
               link.status?.count(.pending) == 0,
               jobs.contains(where: { $0 === home }), home.ciFixTries.allows(link.pr.url, commit: link.pushedOid),
-              ciFixBlocked(job) == nil, !awaitsAnswers(home), !hasForeignSource(home), !isScheduled(home) else { return false }
+              ciFixBlocked(job) == nil, !isFrozen(home), !frozenOnDisk(home), !awaitsAnswers(home), !hasForeignSource(home), !isScheduled(home) else { return false }
         return true
     }
 

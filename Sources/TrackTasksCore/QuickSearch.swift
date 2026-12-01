@@ -77,7 +77,8 @@ public struct QuickSearchIndex: Sendable {
         public var score: Double
     }
 
-    private struct Posting { var doc: Int32; var field: UInt8; var count: Int32 }
+    /// 8 bytes instead of 12: there are ~60k posting lists. `count` fits: text is cut to `maxText` characters.
+    private struct Posting { var doc: Int32; var field: UInt8; var count: UInt16 }
     private struct Term { var chars: [UInt32]; var postings: [Posting] = [] }
 
     static let fieldWeight: [Double] = [1, 2.5, 5]   // text, project name, title
@@ -117,8 +118,8 @@ public struct QuickSearchIndex: Sendable {
     public mutating func removeProject(_ project: String) { replace(project: project, with: []) }
 
     private mutating func add(_ slot: Int, field: UInt8, text: String) {
-        var counts: [String: Int32] = [:]
-        for t in SearchText.tokens(text) { counts[t, default: 0] += 1 }
+        var counts: [String: UInt16] = [:]
+        for t in SearchText.tokens(text) where counts[t, default: 0] < .max { counts[t, default: 0] += 1 }
         for (t, c) in counts {
             if terms[t] == nil { terms[t] = Term(chars: t.unicodeScalars.map(\.value)) }
             terms[t]!.postings.append(Posting(doc: Int32(slot), field: field, count: c))

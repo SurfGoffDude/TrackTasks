@@ -213,6 +213,8 @@ final class Job: Identifiable {
     var scheduled = false
     /// The one automatic fix of «Опасный режим» was used.
     var autoFixUsed = false
+    /// The «желательно» remarks of its last review were put into a task of the project.
+    var wishesFiled = false
     /// Automatic steps of «Автопилот» and why it gave up (nil = goes on).
     var auto = AutoSteps()
     /// Not before: uncommitted files in main are in the way.
@@ -372,6 +374,7 @@ struct JobRecord: Codable {
     var ciFixTries: CIFix.Tries?
     var scheduled: Bool?
     var autoFixUsed: Bool?
+    var wishesFiled: Bool?
     var auto: AutoSteps?
     var fullAccess: Bool?
     var profile: String?
@@ -429,7 +432,7 @@ extension Job {
                   rollbackNotice: rollbackNotice.isEmpty ? nil : rollbackNotice, rewind: rewind,
                   terminalUsed: terminalUsed ? true : nil, setupDone: setupDone ? true : nil,
                   foreignSource: foreignSource ? true : nil, foreignLog: foreignLog ? true : nil,
-                  ciFixTries: ciFixTries == CIFix.Tries() ? nil : ciFixTries, scheduled: scheduled ? true : nil, autoFixUsed: autoFixUsed ? true : nil,
+                  ciFixTries: ciFixTries == CIFix.Tries() ? nil : ciFixTries, scheduled: scheduled ? true : nil, autoFixUsed: autoFixUsed ? true : nil, wishesFiled: wishesFiled ? true : nil,
                   auto: auto == AutoSteps() ? nil : auto,
                   fullAccess: fullAccess ? true : nil,
                   profile: profile.isEmpty ? nil : profile, agent: agent, profileModel: profileModel.isEmpty ? nil : profileModel,
@@ -515,6 +518,7 @@ extension Job {
         ciFixTries = r.ciFixTries ?? CIFix.Tries()
         scheduled = r.scheduled ?? false
         autoFixUsed = r.autoFixUsed ?? false
+        wishesFiled = r.wishesFiled ?? false
         auto = r.auto ?? AutoSteps()
         fullAccess = r.fullAccess ?? false
         mergeCheck = r.mergeCheck

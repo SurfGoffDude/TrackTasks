@@ -10,11 +10,13 @@ extension JobQueue {
 
     static func wantsPlan(_ t: TaskItem) -> Bool { t.plan || (planLarge && !t.planOff && t.size == "l") }
 
-    /// The user agreed: the same job goes on to the code run (in the same claude session when it can be resumed).
+    /// The user agreed: the same job goes on to the code run, always in a new session.
     func approvePlan(_ job: Job) {
         guard job.state == .pending, !job.answering, let next = PlanFlow.approve(job.planPhase) else { return }
         job.planPhase = next
         job.planFeedback = ""
+        // «↻», the limit and the check must not go back to the plan's session.
+        job.sessionID = nil
         job.lastLine = "План одобрен"
         job.log.append("⚙︎ План одобрен")
         // A step without a stop waited for answers only.

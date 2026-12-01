@@ -71,6 +71,10 @@ public enum TaskLint {
             if !size.isEmpty, !sizes.contains(size) {
                 out.append(TaskProblem(.field("size"), "size: \(size) — допустимо s | m | l"))
             }
+            let frozen = Frontmatter.word(f["frozen"])
+            if !frozen.isEmpty, !["true", "yes", "да", "false", "no", "нет"].contains(frozen) {
+                out.append(TaskProblem(.field("frozen"), "frozen: \(frozen) — допустимо true | false"))
+            }
             let worktree = Frontmatter.word(f["worktree"])
             if !worktree.isEmpty, worktree != "never" {
                 out.append(TaskProblem(.field("worktree"), "worktree: \(worktree) — в задаче допустимо только never"))

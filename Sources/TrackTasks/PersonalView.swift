@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Top-bar switch between work projects and personal Reminders.
+/// Top-bar switch between code projects, files and personal Reminders.
 struct ModeSwitcher: View {
     @Environment(Store.self) private var store
 
@@ -14,7 +14,7 @@ struct ModeSwitcher: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .fixedSize()
-        .help("⌥⌘1 — Работа, ⌥⌘2 — Личное")
+        .help("⌥⌘1 — Код, ⌥⌘2 — Файлы, ⌥⌘3 — Личное")
     }
 }
 

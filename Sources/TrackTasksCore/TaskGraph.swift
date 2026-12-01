@@ -9,7 +9,10 @@ public enum TaskGraph {
         public var status: TaskStatus
         public var priority: Priority
         public var depends: [String]
-        public init(name: String, status: TaskStatus, priority: Priority, depends: [String]) {
+        /// `TaskItem.isFrozen`: never true for a done task.
+        public var frozen: Bool
+        public init(name: String, status: TaskStatus, priority: Priority, depends: [String], frozen: Bool = false) {
+            self.frozen = frozen
             self.name = name
             self.status = status
             self.priority = priority
@@ -31,6 +34,10 @@ public enum TaskGraph {
         public var name: String
         public var state: State
         public var errors: [String]
+        /// The task itself is frozen.
+        public var frozen = false
+        /// Not frozen itself, but an unfinished task it waits for (directly or through others) is.
+        public var behindFrozen = false
     }
 
     public enum ColumnKind: Sendable, Equatable {
@@ -127,6 +134,15 @@ public enum TaskGraph {
             break
         }
 
+        func waitsFrozen(_ start: Task) -> Bool {
+            var seen: Set<String> = [start.name], todo = start.depends
+            while let d = todo.popLast() {
+                guard seen.insert(d).inserted, let t = byName[d], t.status != .done else { continue }
+                if t.frozen { return true }
+                todo += t.depends
+            }
+            return false
+        }
         var result: [String: Node] = [:]
         for (name, t) in byName {
             let state: State
@@ -139,7 +155,8 @@ public enum TaskGraph {
             } else {
                 state = .blocked
             }
-            result[name] = Node(name: name, state: state, errors: errors[name] ?? [])
+            result[name] = Node(name: name, state: state, errors: errors[name] ?? [],
+                                frozen: t.frozen && t.status != .done, behindFrozen: !t.frozen && t.status != .done && waitsFrozen(t))
         }
 
         var columns: [Column] = []
@@ -175,6 +192,6 @@ public enum TaskGraph {
 
 extension TaskGraph.Task {
     public init(_ t: TaskItem) {
-        self.init(name: t.fileName, status: t.status, priority: t.priority, depends: t.depends)
+        self.init(name: t.fileName, status: t.status, priority: t.priority, depends: t.depends, frozen: t.isFrozen)
     }
 }

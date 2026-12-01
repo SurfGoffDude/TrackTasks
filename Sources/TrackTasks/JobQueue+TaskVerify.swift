@@ -172,11 +172,12 @@ extension Verify {
 
     /// The project's check, then — only if it passed — the task's own, each with its own limit. Separate runs: the
     /// syntax of one must not change the result of the other. The caller holds the project's lock.
-    static func pair(_ project: String, _ gate: TaskVerifyGate?, in dir: URL, onStart: ((RunningCommand) -> Void)? = nil) -> Pair {
+    static func pair(_ project: String, _ gate: TaskVerifyGate?, in dir: URL, cancelled: () -> Bool = { false },
+                     onWait: (() -> Void)? = nil, onStart: ((RunningCommand) -> Void)? = nil) -> Pair {
         var p = Pair()
         if !project.isEmpty {
             p.command = project
-            p.result = execute(project, in: dir, onStart: onStart)
+            p.result = execute(project, in: dir, cancelled: cancelled, onWait: onWait, onStart: onStart)
             guard p.result.ok else { return p }
             p.passed.append(project)
         }
@@ -186,7 +187,7 @@ extension Verify {
         case .run(let c)?:
             p.command = c
             p.isTask = true
-            p.result = execute(c, in: dir, onStart: onStart)
+            p.result = execute(c, in: dir, cancelled: cancelled, onWait: onWait, onStart: onStart)
             if p.result.ok { p.passed.append(c) }
         }
         return p

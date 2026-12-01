@@ -13,7 +13,8 @@ struct QueueView: View {
     var body: some View {
         @Bindable var queue = store.jobs
         // Review/fix runs are shown inside their task's row.
-        let jobs = store.jobs.jobs.filter { $0.parentID == nil || store.jobs.job($0.parentID) == nil }.reversed()
+        let cards = Array(store.jobs.jobs.filter { $0.parentID == nil || store.jobs.job($0.parentID) == nil }.reversed())
+        let jobs = store.jobs.shown(cards)
         ScrollViewReader { scroll in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -29,13 +30,15 @@ struct QueueView: View {
                     if let waiting = store.jobs.waitingAnswers {
                         Pill(text: waiting, color: .orange, icon: "questionmark.bubble.fill")
                     }
+                    projectMenu(cards)
                     Button("Уборка worktree") { cleanupShown = true }
                         .buttonStyle(.glass)
                         .help("Worktree на диске: размер, возраст, удаление со снимком и восстановление")
                         .fixedSize()
-                    Button("Очистить завершённые") { store.jobs.clearFinished() }
+                    Button("Очистить завершённые") { store.jobs.clearFinished(projects: store.jobs.projectFilter) }
                         .buttonStyle(.glass)
-                        .disabled(!store.jobs.jobs.contains { !$0.isActive })
+                        .disabled(!store.jobs.shown(store.jobs.jobs).contains { !$0.isActive })
+                        .help(store.jobs.projectFilter.isEmpty ? "" : "Только в проектах фильтра")
                         .fixedSize()
                 }
                 // Not ViewThatFits: it updates both copies while measuring, the stepper's update invalidates the window,
@@ -63,7 +66,15 @@ struct QueueView: View {
                     OrphanWorktrees(items: orphans) { Task { await loadOrphans() } }
                 }
 
-                if jobs.isEmpty {
+                if jobs.isEmpty, !cards.isEmpty {
+                    ContentUnavailableView("В выбранных проектах задач нет",
+                                           systemImage: "line.3.horizontal.decrease.circle",
+                                           description: Text("Фильтр очереди скрывает \(cards.count) задач(и) других проектов."))
+                        .frame(maxWidth: .infinity, minHeight: 200)
+                    Button { store.jobs.projectFilter = [] } label: { Label("Показать все", systemImage: "line.3.horizontal.decrease.circle") }
+                        .buttonStyle(.glassProminent)
+                        .frame(maxWidth: .infinity)
+                } else if jobs.isEmpty {
                     ContentUnavailableView("Очередь пуста",
                                            systemImage: "list.bullet.rectangle.portrait",
                                            description: Text("Сначала открой проект и создай задачу, затем нажми «В очередь» у колонки «К выполнению» или выбери задачи ⌘-кликом. Здесь будет видно, что делает Claude и что нужно от тебя."))
@@ -74,7 +85,7 @@ struct QueueView: View {
                 } else {
                     GlassEffectContainer(spacing: 12) {
                         VStack(spacing: 12) {
-                            ForEach(Array(jobs)) { job in
+                            ForEach(jobs) { job in
                                 JobRow(job: job, highlighted: highlighted == job.id).id(job.id)
                             }
                         }
@@ -99,6 +110,7 @@ struct QueueView: View {
     private func focus(_ scroll: ScrollViewProxy) {
         guard let id = store.focusJob else { return }
         store.focusJob = nil
+        store.jobs.reveal(id)
         highlighted = id
         Task {
             // The card unfolds first.
@@ -107,6 +119,35 @@ struct QueueView: View {
             try? await Task.sleep(for: .seconds(2))
             if highlighted == id { highlighted = nil }
         }
+    }
+
+    /// Which projects the list shows. Only the view: order, parallelism, pause and limits stay common.
+    private func projectMenu(_ cards: [Job]) -> some View {
+        let q = store.jobs
+        let options = QueueFilter.options(cards, selected: q.projectFilter) { id in store.project(id).map { ($0.displayName, $0.category) } }
+        let on = !q.projectFilter.isEmpty
+        return Menu {
+            Button { q.projectFilter = [] } label: {
+                Label("Все проекты · \(cards.count)", systemImage: on ? "circle" : "checkmark")
+            }
+            Divider()
+            ForEach(options) { o in
+                Button {
+                    if q.projectFilter.contains(o.id) { q.projectFilter.remove(o.id) } else { q.projectFilter.insert(o.id) }
+                } label: {
+                    Label("\(o.name) · \(o.count)", systemImage: q.projectFilter.contains(o.id) ? "checkmark" : "circle")
+                }
+            }
+        } label: {
+            Label(on ? "Проекты: \(q.projectFilter.count)" : "Все проекты",
+                  systemImage: on ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.glass)
+        .tint(on ? .orange : nil)
+        .fixedSize()
+        .help(on ? "Видны только задачи выбранных проектов; массовые действия трогают только их" : "Показать задачи только выбранных проектов")
+        .disabled(options.isEmpty && !on)
     }
 
     @ViewBuilder

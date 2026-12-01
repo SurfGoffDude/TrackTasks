@@ -156,6 +156,7 @@ extension JobQueue {
                     Terminals.shared.closeAll(job.id)
                     let own = job.owner == nil
                     let teardown = own ? dangerTeardown(job) : nil
+                    await flushSessions([job])
                     await Task.detached(priority: .userInitiated) { Worktrees.remove(w, deleteBranch: true, force: true, teardown: teardown, scripts: own) }.value
                     job.worktree = nil
                     job.worktreeNote = "PR #\(n) слит и подтянут, worktree удалён"

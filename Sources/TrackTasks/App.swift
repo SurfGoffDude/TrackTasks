@@ -5,6 +5,7 @@ import TrackTasksCore
 struct TrackTasksApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var store = Store()
+    @State private var files = FilesStore(office: .shared, mcp: .shared)
     @AppStorage(Appearance.storageKey) private var appearance: Appearance = .system
 
     init() {
@@ -22,8 +23,12 @@ struct TrackTasksApp: App {
         Window("TrackTasks", id: "main") {
             ContentView()
                 .environment(store)
+                .environment(files)
                 .frame(minWidth: 1000, minHeight: 640)
                 .onAppear {
+                    DevServers.shared.folderBusy = { [weak store] f in
+                        store?.jobs.jobs.contains { $0.isActive && ($0.runDir.path == f.path || $0.cwd.path == f.path) } ?? false
+                    }
                     Appearance.apply(appearance)
                     NSApp.activate()
                 }
@@ -42,10 +47,12 @@ struct TrackTasksApp: App {
                     .keyboardShortcut("n", modifiers: [.command, .option])
                 Button("Добавить папку проекта…") { store.mode = .work; store.chooseProjectFolder() }
                 Divider()
-                Button("Режим: Работа") { store.mode = .work }
+                Button("Режим: Код") { store.mode = .work }
                     .keyboardShortcut("1", modifiers: [.command, .option])
-                Button("Режим: Личное") { store.mode = .personal }
+                Button("Режим: Файлы") { store.mode = .files }
                     .keyboardShortcut("2", modifiers: [.command, .option])
+                Button("Режим: Личное") { store.mode = .personal }
+                    .keyboardShortcut("3", modifiers: [.command, .option])
                 Divider()
                 Button("Быстрая задача…") { store.showQuickAdd = true }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
@@ -70,9 +77,13 @@ struct TrackTasksApp: App {
                     .keyboardShortcut("4")
                 Button("Быстрый поиск…") { store.mode = .work; store.showQuickOpen = true }
                     .keyboardShortcut("p")
-                Button("Панель Claude") { store.showClaude.toggle() }
+                Button("Панель Claude") {
+                    // «Файлы»: the chat is the «Чат» section of the folder, not a side panel.
+                    if store.mode == .files { files.section = .chat } else { store.showClaude.toggle() }
+                }
                     .keyboardShortcut("k")
             }
+            CommandMenu("Главный") { ChiefMenu().environment(store) }
             CommandGroup(after: .toolbar) {
                 Picker("Тема", selection: $appearance) {
                     ForEach(Appearance.allCases) { a in
@@ -113,6 +124,13 @@ struct TrackTasksApp: App {
         .restorationBehavior(.disabled)
         .commandsRemoved()
 
+        Window("Журнал «Главного»", id: ChiefJournalView.windowID) {
+            ChiefJournalView()
+                .frame(minWidth: 640, minHeight: 360)
+        }
+        .defaultSize(width: 900, height: 600)
+        .commandsRemoved()
+
         WindowGroup("История git", id: GitView.windowID, for: String.self) { $id in
             if let id, let p = store.project(id) {
                 GitView(project: p)
@@ -138,6 +156,7 @@ struct TrackTasksApp: App {
         Settings {
             SettingsView()
                 .environment(store)
+                .environment(files)
         }
     }
 }
@@ -158,6 +177,7 @@ struct SettingsView: View {
     @AppStorage(JobQueue.parallelKey) private var parallel = 3
     @AppStorage(Worktrees.enabledKey) private var worktrees = true
     @AppStorage(JobQueue.autoModelKey) private var autoModel = true
+    @AppStorage(JobQueue.autoModeKey) private var autoMode = false
     @AppStorage(GitInit.key) private var autoGit = true
     @AppStorage(JobQueue.autoReviewKey) private var autoReview = true
     @AppStorage(JobQueue.planLargeKey) private var planLarge = true
@@ -165,6 +185,12 @@ struct SettingsView: View {
     @AppStorage(JobQueue.limitGuardKey) private var limitGuard = 10
     @AppStorage(JobQueue.fiveHourGuardKey) private var fiveHourGuard = 0
     @AppStorage(SleepGuard.enabledKey) private var preventSleep = true
+    @AppStorage(PowerWatch.enabledKey) private var powerSaving = true
+    @AppStorage(PowerWatch.batteryLimitKey) private var batteryLimit = 0
+    @AppStorage(PowerWatch.minChargeKey) private var minCharge = 20
+    @AppStorage(DevServers.idleMinutesKey) private var devIdleMinutes = DevIdlePolicy.defaultMinutes
+    @AppStorage(DevServers.autoStopKey) private var devAutoStop = false
+    @AppStorage(Verify.limitKey) private var verifyLimit = 1
     @State private var gitBulk: String?
     @State private var gitBulkRunning = false
     @State private var confirmGitBulk = false
@@ -203,6 +229,7 @@ struct SettingsView: View {
                     store.showOnboarding = true
                 }
             }
+            FilesSettingsSection()
             Section("Терминал") {
                 Toggle("Терминал задачи — в её карточке", isOn: $terminalInCard)
                 Text("Вкладки shell, Claude и процессов в очереди. Выключено — всё открывается во внешнем терминале.")
@@ -243,6 +270,14 @@ struct SettingsView: View {
                 Stepper(value: $parallel, in: JobQueue.parallelRange) {
                     Text("Фоновых задач параллельно: \(parallel)").monospacedDigit()
                 }
+                Stepper(value: $devIdleMinutes, in: DevIdlePolicy.minutesRange, step: 5) {
+                    Text("Dev-сервер простаивает после: \(devIdleMinutes) мин").monospacedDigit()
+                }
+                .onChange(of: devIdleMinutes) { _, _ in DevServers.shared.checkIdle() }
+                Toggle("Останавливать простаивающие dev-серверы", isOn: $devAutoStop)
+                    .onChange(of: devAutoStop) { _, _ in DevServers.shared.checkIdle() }
+                Text("Сервер без вывода дольше порога, с закрытым предпросмотром и без идущей задачи в папке помечается «простаивает» с кнопкой «Остановить»; с этой настройкой он останавливается сам. Терминалы не закрываются.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Автоматически добавлять git", isOn: $autoGit)
                 Text("Перед первой работой Claude в проекте без git: git init, .gitignore и первый коммит. Похожие на секреты, личные данные и файлы больше 10 МБ не коммитятся — они дописываются в .gitignore.")
                     .font(.caption)
@@ -287,10 +322,33 @@ struct SettingsView: View {
                     .onChange(of: preventSleep) { _, _ in store.jobs.updateSleepGuard() }
                 Text("Только пока выполняется задача или её проверка; пауза и ожидание лимита сон разрешают. Закрытую крышку это не обходит: Mac уснёт и задачи встанут.")
                     .font(.caption).foregroundStyle(.secondary)
+                Toggle("Энергосбережение", isOn: $powerSaving)
+                    .onChange(of: powerSaving) { _, _ in PowerWatch.shared.refresh() }
+                if powerSaving {
+                    Picker("Задач одновременно на батарее", selection: $batteryLimit) {
+                        Text("как от сети").tag(0)
+                        ForEach(Array(PowerWatch.batteryLimitRange), id: \.self) { Text("\($0)").tag($0) }
+                    }
+                    .onChange(of: batteryLimit) { _, _ in PowerWatch.shared.refresh() }
+                    Picker("Не запускать на батарее, когда заряд ниже", selection: $minCharge) {
+                        ForEach([10, 20, 30, 50], id: \.self) { Text("\($0) %").tag($0) }
+                    }
+                    .onChange(of: minCharge) { _, _ in PowerWatch.shared.refresh() }
+                }
+                Text("На батарее и в режиме энергосбережения новых задач запускается не больше выбранного; при низком заряде и сильном нагреве новые задачи ждут, а Mac может уснуть. Идущие задачи не прерываются.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Picker("Проверок verify одновременно", selection: $verifyLimit) {
+                    ForEach(Array(Verify.limitRange), id: \.self) { Text("\($0)").tag($0) }
+                }
+                Text("Общий предел для всех проектов: остальные проверки ждут («ждёт проверку другого проекта»), ожидание не входит в лимит 30 минут. Проверки идут с пониженным приоритетом.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Уведомления macOS", isOn: $notifications)
                 Text("Готово / ждёт разрешения / конфликт — с кнопками «Разрешить», «Слить» прямо в уведомлении.")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("Claude в очереди правит файлы и смотрит git, остальное спрашивает. Работа без вопросов — «опасный режим» в шапке проекта, на время.")
+                Text("Claude в очереди правит файлы и смотрит git, остальное спрашивает (кроме явно включённого auto mode). Работа без вопросов — «опасный режим» в шапке проекта, на время.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Auto mode для задач в worktree", isOn: $autoMode)
+                Text("Claude сам решает, что выполнить без вопроса (--permission-mode auto). Только задачи с кодом в своём worktree, без текста со стороны (source:); планирование, ревью, контейнер и сервер спрашивают как обычно. Это классификатор, а не песочница: он может ошибиться. Слияние, push и PR трекер по нему не разрешает. Действует со следующего запуска; если CLI не включил режим, в логе задачи будет строка об этом.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             WorktreeCleanupSettings()

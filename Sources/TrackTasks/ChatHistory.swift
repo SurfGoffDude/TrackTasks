@@ -14,6 +14,8 @@ struct ChatRecord: Codable, Identifiable {
     var point: String? = nil
     /// The chat is a branch whose first request hasn't got its own session yet.
     var branch: ClaudeSession.Base? = nil
+    /// `ClaudeSession.Mode`; a string, so that an unknown value doesn't hide the chat. nil = ask.
+    var mode: String? = nil
 }
 
 /// Chats live in ~/Library/Application Support/TrackTasks/chats/<folder-key>/<id>.json —
@@ -24,6 +26,17 @@ enum ChatHistory {
     static var root: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("TrackTasks/chats", isDirectory: true)
+    }
+
+    /// Chats of the «Файлы» mode: beside `chats`, not inside it — otherwise a folder open in both modes would mix its dialogues,
+    /// and `sessionIDs` would take this folder for a project.
+    static var filesRoot: URL {
+        root.deletingLastPathComponent().appendingPathComponent("files-chats", isDirectory: true)
+    }
+
+    /// The one dialogue of «Главный».
+    static var chiefRoot: URL {
+        root.deletingLastPathComponent().appendingPathComponent("chief-chats", isDirectory: true)
     }
 
     static func dir(for cwd: URL, in root: URL = root) -> URL {
@@ -66,6 +79,11 @@ enum ChatHistory {
             .compactMap { try? JSONDecoder().decode(Head.self, from: Data(contentsOf: $0)).sessionID }
     }
 
+    /// Sessions of both modes: the «Мои» section of «Сессии Claude».
+    nonisolated static func allSessionIDs(roots: [URL] = [root, filesRoot, chiefRoot]) -> [String] {
+        roots.flatMap { sessionIDs(in: $0) }
+    }
+
     static func save(_ r: ChatRecord, cwd: URL, in root: URL = root) {
         let d = dir(for: cwd, in: root)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
@@ -77,10 +95,17 @@ enum ChatHistory {
         try? FileManager.default.removeItem(at: dir(for: cwd, in: root).appendingPathComponent("\(id.uuidString).json"))
     }
 
+    static func attachments(_ list: [ChatRecord]) -> Set<UUID> {
+        Set(list.flatMap(\.messages).flatMap { $0.attachments ?? [] }.map(\.id))
+    }
+
     /// Drop the oldest chats beyond the limit.
     static func prune(_ list: [ChatRecord], cwd: URL, in root: URL = root) -> [ChatRecord] {
         guard list.count > keepPerFolder else { return list }
         for r in list[keepPerFolder...] { delete(r.id, cwd: cwd, in: root) }
-        return Array(list.prefix(keepPerFolder))
+        let kept = Array(list.prefix(keepPerFolder))
+        let gone = attachments(Array(list[keepPerFolder...])).subtracting(attachments(kept))
+        Task.detached(priority: .utility) { ChatAttachments.remove(gone, cwd: cwd, in: root) }
+        return kept
     }
 }

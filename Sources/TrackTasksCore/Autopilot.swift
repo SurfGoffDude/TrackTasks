@@ -36,6 +36,7 @@ public enum Autopilot {
     public static let maxReviews = 5, maxFixes = 2, maxRepairs = 2, maxMerges = 3
 
     public static let awaitsAnswersReason = "ждёт ответов"
+    public static let verifyChangedReason = "verify в about.md изменилась после включения автопилота"
     public static let notClosedReason = "агент не закрыл задачу (status не done)"
 
     /// Reasons of `taskCheck` start with it.
@@ -46,7 +47,7 @@ public enum Autopilot {
         if f.livePR { return .park("открыт PR") }
         if f.rolledBack { return .park("откат не закоммичен") }
         if f.verify.isEmpty { return .park("в about.md нет verify") }
-        if f.verify != f.approvedVerify { return .park("verify в about.md изменилась после включения автопилота") }
+        if f.verify != f.approvedVerify { return .park(verifyChangedReason) }
         if f.needsMac { return .park("проверку нельзя выполнить в контейнере — слей вручную") }
         if let why = f.taskCheck { return .park(taskCheckReason + why) }
         if f.awaitsAnswers { return .park(awaitsAnswersReason) }

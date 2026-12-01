@@ -79,8 +79,9 @@ import TrackTasksCore
             p.executableURL = URL(fileURLWithPath: tool)
             p.arguments = args
             p.standardError = FileHandle.nullDevice
+            let waitForExit = p.exitWaiter()
             try p.run()
-            p.waitUntilExit()
+            waitForExit()
             guard p.terminationStatus == 0 else { throw CocoaError(.executableLoad) }
         }
 
@@ -117,7 +118,8 @@ import TrackTasksCore
         var installed: String? {
             (NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))?["CFBundleVersion"]) as? String
         }
-        func wait(_ seconds: Double = 30, _ done: () -> Bool) async -> Bool {
+        /// By default long: in the whole run the main thread is shared with the other suites, 1 s alone takes over 30 s there.
+        func wait(_ seconds: Double = 120, _ done: () -> Bool) async -> Bool {
             let end = Date().addingTimeInterval(seconds)
             while Date() < end {
                 if done() { return true }
@@ -160,8 +162,8 @@ import TrackTasksCore
         try box.makeApp(box.app, version: "1.0")
         try box.publish("1.0")
         try box.launch()
-        // The overdue first check may already have begun; after the switch there are none.
-        _ = await box.wait(3) { !box.ended.isEmpty }
+        // The overdue first check is over: its late request must not count as one after the switch.
+        #expect(await box.wait { !box.ended.isEmpty })
         box.defaults.set(false, forKey: Updater.enabledKey)
         box.updater.apply()
         let before = box.server.requests.count

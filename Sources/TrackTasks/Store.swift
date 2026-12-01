@@ -14,6 +14,8 @@ final class Store {
 
     /// First: decides before anything else here reads or writes its files.
     @ObservationIgnored private let launch = LaunchGate.shared
+    /// Wake-ups of «Главный» by the queue's events; started when the first-run screen is closed.
+    @ObservationIgnored private var chiefWakes: ChiefWakes?
     var showOnboarding = false
     var rootPath: String {
         didSet {
@@ -36,7 +38,7 @@ final class Store {
     @ObservationIgnored private var filteredCache: (version: Int, value: [Project])?
     @ObservationIgnored private var pinnedCache: (version: Int, value: [Project])?
     @ObservationIgnored private var groupedCache: [Bool: (version: Int, value: [(category: String, projects: [Project])])] = [:]
-    /// Work (projects folder) or personal (Apple Reminders).
+    /// Code (projects folder), files (`FilesStore`) or personal (Apple Reminders).
     var mode: AppMode {
         didSet { UserDefaults.standard.set(mode.rawValue, forKey: "appMode") }
     }
@@ -101,6 +103,12 @@ final class Store {
     /// Newest real change per project: max(file mtime, last commit).
     var lastChange: [String: Date] = [:] { didSet { derivedVersion &+= 1 } }
     @ObservationIgnored private var lastMetaLoad = Date.distantPast
+    /// Last git pass over every project (`loadGit`); activation repeats it at most every 15 min.
+    @ObservationIgnored private var lastFullGit = Date.distantPast
+    /// Projects with git events since the last activation pass.
+    @ObservationIgnored private var gitChangedSincePass = Set<String>()
+    /// FSEvents dropped events (`mustRescan`): the next activation walks git of all projects.
+    @ObservationIgnored private var rescanPending = false
     /// Categories = folders directly under the root; refreshed by `reload()`.
     private(set) var categories: [String] = []
     @ObservationIgnored private var watcher: FileWatcher?
@@ -157,7 +165,7 @@ final class Store {
         pinned = Set(UserDefaults.standard.stringArray(forKey: "pinned") ?? [])
         sortMode = SortMode(rawValue: UserDefaults.standard.string(forKey: "sortMode2") ?? "") ?? .recent
         keptActive = Set(UserDefaults.standard.stringArray(forKey: "keptActive") ?? [])
-        mode = AppMode(rawValue: UserDefaults.standard.string(forKey: "appMode") ?? "") ?? .work
+        mode = AppMode.saved()
         extraFolders = UserDefaults.standard.stringArray(forKey: "extraFolders") ?? []
         jobs.onStarted = { [weak self] job in self?.jobStarted(job) }
         jobs.onFinished = { [weak self] job in self?.jobFinished(job) }
@@ -165,6 +173,7 @@ final class Store {
             guard let pid = job.projectID else { return }
             self?.reloadProject(pid)
             self?.refreshGit(pid)
+            self?.fileReviewWishes(job)
         }
         Notifier.shared.handler = { [weak self] action in
             guard let self else { return }
@@ -185,12 +194,21 @@ final class Store {
             Notifier.shared.askPermission()
             RemoteCleanup.shared.kick()
             Updater.shared.start(gate: RestartGate(
-                sources: { [weak self] in self.map { RestartGate.busy(jobs: $0.jobs, chat: $0.chatRunning) } ?? [] },
-                freeze: { [weak self] in self?.jobs.frozen = $0 }))
+                sources: { [weak self] in
+                    self.map { RestartGate.busy(jobs: $0.jobs, chat: $0.chatRunning || $0.filesChatRunning(), files: $0.filesQueue()?.runningTitles ?? []) } ?? []
+                },
+                freeze: { [weak self] in
+                    self?.jobs.frozen = $0
+                    self?.filesQueue()?.frozen = $0
+                }))
             // May start the user's shell.
             Task.detached { _ = ClaudeLocator.resolve() }
             // git, schedules and events were left out of the first scan.
             if first { self?.reload() }
+            if let self {
+                self.chiefWakes = ChiefWakes.live(self)
+                self.chiefWakes?.start()
+            }
         }
     }
 
@@ -331,7 +349,7 @@ final class Store {
 
     /// Today board: in progress, important, waiting in the queue.
     var highTasks: [(project: Project, task: TaskItem)] {
-        projects.flatMap { p in p.tasks.filter { $0.status == .todo && $0.priority == .high }.map { (p, $0) } }
+        projects.flatMap { p in Freeze.recommended(p.tasks).map { (p, $0) } }
             .sorted { (lastChange[$0.project.id] ?? .distantPast) > (lastChange[$1.project.id] ?? .distantPast) }
     }
 
@@ -520,7 +538,10 @@ final class Store {
             await MainActor.run {
                 self.projectsLoaded = true
                 self.projects = result
+                SessionAutoExport.shared.projectsLoaded()
                 self.jobs.syncAlwaysWorktree(result)
+                ChiefTrustStore.shared.remember(result)
+                self.jobs.syncFrozen(result)
                 self.jobs.syncFiles(result)
                 self.jobs.syncQuestions(result)
                 self.categories = cats
@@ -605,6 +626,7 @@ final class Store {
                       let idx = self.projects.firstIndex(where: { $0.id == id }) else { return }
                 if self.projects[idx] != fresh { self.projects[idx] = fresh }
                 self.jobs.syncAlwaysWorktree([fresh])
+                self.jobs.syncFrozen([fresh])
                 self.jobs.syncFiles([fresh])
                 self.jobs.syncQuestions([fresh])
                 self.signatures[id] = sig
@@ -696,10 +718,15 @@ final class Store {
             let s = state.snapshot()
             let change = Log.fs.measure("fsBatch", "\(events.count) events") {
                 FSChange.classify(events, projects: s.map, rootReal: s.rootReal, skipExempt: s.skipExempt,
-                                  skipDirs: Activity.skipDirs, ignoredFolders: Store.ignoredFolders)
+                                  skipDirs: Activity.skipDirs, ignoredFolders: Store.ignoredFolders,
+                                  isDumps: SessionDumpFolder.isOwned(project:))
             }
-            guard !change.isEmpty else { return }
-            Task { @MainActor in self?.apply(change) }
+            let rescan = events.contains(where: \.mustRescan)
+            guard !change.isEmpty || rescan else { return }
+            Task { @MainActor in
+                if rescan { self?.rescanPending = true }
+                self?.apply(change)
+            }
         }
     }
 
@@ -719,6 +746,7 @@ final class Store {
             // Coarse: re-sorting the sidebar on every keystroke elsewhere isn't worth it.
             if (lastChange[id] ?? .distantPast) < now.addingTimeInterval(-30) { lastChange[id] = now }
         }
+        gitChangedSincePass.formUnion(c.git)
         for id in c.git { scheduleGitRefresh(id) }
     }
 
@@ -756,6 +784,9 @@ final class Store {
         // Without Command Line Tools git opens their installer.
         guard launch.isOpen else { return }
         lastMetaLoad = Date()
+        lastFullGit = lastMetaLoad
+        rescanPending = false
+        gitChangedSincePass = []
         let items = projects.map { ($0.id, $0.url) }
         let span = Log.git.begin("loadGit", "\(items.count) projects")
         let box = MetaBox()
@@ -784,10 +815,23 @@ final class Store {
 
     /// Called when the app becomes active; skips if refreshed recently.
     /// Also a safety net for file events FSEvents might have dropped.
+    /// Between full passes only the open project and projects with events get `git status`.
     func refreshMetaIfStale() {
-        guard !projects.isEmpty, Date().timeIntervalSince(lastMetaLoad) > 60 else { return }
-        refreshAllIfChanged()
-        loadGit()
+        let now = Date()
+        let open = selectedID.flatMap { project($0)?.id }
+        let plan = ActivationRefresh.plan(now: now, lastPass: lastMetaLoad, lastFull: lastFullGit,
+                                          rescan: rescanPending, open: open, changed: gitChangedSincePass,
+                                          hasProjects: !projects.isEmpty)
+        if plan.tasks { refreshAllIfChanged() }
+        switch plan.git {
+        case .none: break
+        case .all: loadGit()
+        case .only(let ids):
+            guard launch.isOpen else { return }
+            lastMetaLoad = now
+            gitChangedSincePass = []
+            for id in ids.sorted() { refreshGit(id) }
+        }
     }
 
     func refreshGit(_ id: String) {
@@ -898,6 +942,16 @@ final class Store {
         return false
     }
 
+    /// «Заморозить» / «Разморозить» for one or several tasks. A failed file is reported where the person is; the others are kept.
+    @discardableResult
+    func setFrozen(_ tasks: [TaskItem], _ on: Bool, projectID: String) async -> Bool {
+        let out = await TaskFreeze.set(tasks, on)
+        for t in out.saved { patch(t, projectID: projectID) }
+        if let m = out.message { report(m) }
+        if !out.saved.isEmpty || !out.failed.isEmpty { reloadProject(projectID) }
+        return out.failed.isEmpty
+    }
+
     /// `ifUnchanged`: not a person's decision, gives way to a status somebody has set in the file meanwhile.
     @discardableResult
     func setStatus(taskPath: String, to status: TaskStatus, projectID: String, ifUnchanged: Bool = false) -> Task<Void, Never>? {
@@ -958,12 +1012,63 @@ final class Store {
         s.onFinish = { [weak self] in
             self?.reloadProject(id)
             self?.refreshGit(id)
+            SessionAutoExport.shared.changed(id)
         }
         sessions[project.id] = s
         return s
     }
 
-    var chatRunning: Bool { sessions.values.contains(where: \.isBusy) || globalSessionStorage?.isBusy == true }
+    /// Chats of the «Файлы» mode belong to `FilesStore`, which the window gives here.
+    @ObservationIgnored var filesChatRunning: @MainActor () -> Bool = { false }
+    /// The «Файлы» queue, given by the window as well.
+    @ObservationIgnored var filesQueue: @MainActor () -> FilesQueue? = { nil }
+
+    var chatRunning: Bool {
+        sessions.values.contains(where: \.isBusy) || globalSessionStorage?.isBusy == true || chiefChatStorage?.session.isBusy == true
+    }
+
+    // MARK: «Главный»
+
+    @ObservationIgnored private var chiefHostStorage: ChiefToolHost?
+    @ObservationIgnored private var chiefChatStorage: ChiefChat?
+
+    /// One for the chat and the wake-ups: the person's messages come from both the errands and the chat.
+    var chiefHost: ChiefToolHost {
+        if let h = chiefHostStorage { return h }
+        let errands = ChiefErrandStore.shared
+        let h = ChiefToolHost(queue: jobs, errands: errands,
+                              roots: { [weak self] in (self?.rootURL ?? URL(fileURLWithPath: "/nonexistent"), self?.extraFolders ?? []) },
+                              message: { [weak self] id in
+                                  errands.errands.list.lazy.flatMap(\.messages).last { $0.id == id } ?? self?.chiefChatStorage?.message(id)
+                              },
+                              ensureGit: { [weak self] id in self?.ensureGit(id) })
+        chiefHostStorage = h
+        return h
+    }
+
+    /// «Стоп всё»: no new actions of «Главный», its turn, its runs and deploys stop; merges only the safe way.
+    /// Branches and edits stay; the state outlives a restart, only the person lifts it.
+    func chiefStopAll(servers: Bool) {
+        ChiefStopStore.shared.stop(servers: servers)
+        chiefWakes?.cancelTurn?()
+        chiefWakes?.stop()
+        if let s = chiefChatStorage?.session, s.isRunning { s.stop() }
+        ChiefErrandStore.shared.stopAll(jobs, deploys: .shared, servers: servers)
+    }
+
+    /// The person lifts «Стоп всё»; stopped errands stay stopped until «Продолжить».
+    func chiefLiftStop() throws {
+        try ChiefStopStore.shared.lift()
+        chiefWakes?.start()
+    }
+
+    /// The same whatever project is open; `project` is only a hint.
+    func chiefChat() -> ChiefChat {
+        if let c = chiefChatStorage { return c }
+        let c = ChiefChat { [weak self] in self?.chiefHost.channel ?? ChiefChannel() }
+        chiefChatStorage = c
+        return c
+    }
 
     func globalSession() -> ClaudeSession {
         if let s = globalSessionStorage { return s }
@@ -973,27 +1078,33 @@ final class Store {
         return s
     }
 
+    /// A quick action of a project: to «Главный», with the project as its hint.
     func askClaude(_ project: Project, prompt: String, label: String? = nil, model: ClaudeModel = .current) {
         showClaude = true
-        session(for: project).send(prompt, display: label, model: model)
+        let chat = chiefChat()
+        chat.project = .init(name: project.displayName, path: project.url.path)
+        chat.ask(prompt, label: label ?? String(prompt.prefix(70)), model: model)
     }
 
-    /// Morning digest: gathers git/task context off-main, then asks the global session.
+    /// Morning digest: gathers git/task context off-main, then asks «Главный».
     func morningDigest() {
         selectedID = Store.dashboardID
         showClaude = true
         let snapshot = projects, gitSnap = git
-        let session = globalSession()
+        let chat = chiefChat()
+        chat.project = nil
         Task {
             let ctx = await Task.detached(priority: .userInitiated) { Store.digestContext(snapshot, git: gitSnap) }.value
-            session.send(ClaudePrompts.digest + "\n\nДанные:\n" + ctx, display: "Сводка дня")
+            chat.ask(ClaudePrompts.digest + "\n\nДанные:\n" + ctx, label: "Сводка дня")
         }
     }
 
     func askGlobal(_ prompt: String, label: String) {
         selectedID = Store.dashboardID
         showClaude = true
-        globalSession().send(prompt + "\n\nПроекты:\n" + overviewContext(), display: label)
+        let chat = chiefChat()
+        chat.project = nil
+        chat.ask(prompt + "\n\nПроекты:\n" + overviewContext(), label: label)
     }
 
     /// One line per project — cheap context for overview questions.
@@ -1072,6 +1183,27 @@ final class Store {
         }
     }
 
+    /// «Вести с «Главным»»: an errand on the task to the merge (`ChiefToolHost.leadByPerson`). nil = done, otherwise why not;
+    /// the caller shows it: an alert of the main window isn't seen over a sheet.
+    func leadTask(project: URL, task: URL) async -> String? {
+        do {
+            _ = try await chiefHost.leadByPerson(project: project, task: task)
+            selectedTasks.removeAll()
+            return nil
+        } catch {
+            return (error as? QueueFailure)?.message ?? error.localizedDescription
+        }
+    }
+
+    /// From a card or the queue: the error as the alert of the main window.
+    func leadTask(project: URL, task: URL) {
+        Task {
+            if let why = await leadTask(project: project, task: task) {
+                enqueueAlert = EnqueueAlert(title: "Задачу не удалось вести с «Главным»", message: why)
+            }
+        }
+    }
+
     typealias EnqueueResult = JobQueue.EnqueueResult
 
     /// `enqueue` without dialogs (also for `tt queue add`).
@@ -1108,6 +1240,23 @@ final class Store {
         then(nil)
     }
 
+    /// What the last review marked «желательно» was merged as is: it becomes a task of the project, once per task.
+    private func fileReviewWishes(_ job: Job) {
+        let task = job.home
+        guard task.kind == .runTask, task.fullyMerged, !task.wishesFiled, let p = project(task.projectID) else { return }
+        let items = ReviewWishes.items(in: task.review)
+        guard !items.isEmpty else { return }
+        task.wishesFiled = true
+        jobs.save()
+        let file = task.taskPath.map { URL(fileURLWithPath: $0).lastPathComponent }
+        Task {
+            guard let made = await createTask(in: p, title: ReviewWishes.title(task.title), template: .refactor,
+                                              body: ReviewWishes.body(items, task: task.title, file: file)) else { return }
+            task.log.append("⚙︎ Пожелания ревью (\(items.count)) вынесены в задачу tasks/\(made.fileName)")
+            jobs.save()
+        }
+    }
+
     private func jobStarted(_ job: Job) {
         if job.kind == .runTask, let path = job.taskPath, let pid = job.projectID {
             setStatus(taskPath: path, to: .doing, projectID: pid, ifUnchanged: true)
@@ -1126,9 +1275,12 @@ final class Store {
         Task {
             let r = await TaskWrites.run {
                 // Moved or deleted while the agent worked.
-                guard FileManager.default.fileExists(atPath: url.path) else { return (moved: 0, problem: "") }
-                var moved = 0, problem = ""
+                guard FileManager.default.fileExists(atPath: url.path) else { return (moved: 0, problem: "", debts: [String](), file: "") }
+                var moved = 0, problem = "", debts: [String] = [], file = ""
                 try TaskFile.change(url) { t in
+                    file = t.fileName
+                    debts = SpecDoc.debts(in: t.body)
+                    if !debts.isEmpty { t.body = SpecDoc.removingDebts(from: t.body) }
                     let items = SpecDoc.findings(in: t.body)
                     if !items.isEmpty {
                         do {
@@ -1141,17 +1293,37 @@ final class Store {
                     }
                     t.body = MD.appendNote(t.body, note)
                 }
-                return (moved: moved, problem: problem)
+                return (moved: moved, problem: problem, debts: debts, file: file)
             }
             switch r {
             case .success(let s):
                 if s.moved > 0 { job.log.append("⚙︎ Находки перенесены в \(spec.lastPathComponent): \(s.moved)") }
                 if !s.problem.isEmpty { StorageIssues.shared.report(s.problem) }
+                if !s.debts.isEmpty { await fileDebts(s.debts, from: url, file: s.file, job: job) }
             case .failure(let e):
                 StorageIssues.shared.report("Итог запуска не записан в задачу «\(job.title)»: \(TaskFile.message(e))")
             }
             if let pid = job.projectID { reloadProject(pid) }
         }
+    }
+
+    /// Each item of «## Долги» becomes a task; what couldn't be created goes back into the task's «## Долги».
+    private func fileDebts(_ debts: [String], from url: URL, file: String, job: Job) async {
+        guard let p = project(job.projectID) else { return await keepDebts(debts, in: url) }
+        var made: [String] = [], left: [String] = []
+        for item in debts {
+            let d = SpecDoc.debtTask(item, task: file)
+            // The same debt written again by a later run.
+            if p.tasks.contains(where: { $0.title == d.title }) { continue }
+            if let t = await createTask(in: p, title: d.title, template: .refactor, body: d.body) { made.append(t.fileName) } else { left.append(item) }
+        }
+        if !made.isEmpty { job.log.append("⚙︎ Долги вынесены в задачи (\(made.count)): " + made.map { "tasks/" + $0 }.joined(separator: ", ")) }
+        if !left.isEmpty { await keepDebts(left, in: url) }
+    }
+
+    private func keepDebts(_ debts: [String], in url: URL) async {
+        let section = "## \(SpecDoc.debtsTitle)\n\n" + debts.map { "- " + $0 }.joined(separator: "\n")
+        _ = await TaskWrites.run { try TaskFile.change(url) { t in t.body = t.body.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + section } }
     }
 
     nonisolated private static func addFindings(_ items: [String], task: String, to url: URL, project: String) throws {
@@ -1167,6 +1339,7 @@ final class Store {
 
     private func jobFinished(_ job: Job) {
         jobs.autoCleanup()
+        SessionAutoExport.shared.jobEnded(job)
         if job.isCodeTask, let path = job.taskPath, job.state == .done || job.state == .failed { logRun(job, path: path) }
         if let pid = job.projectID {
             reloadProject(pid)
@@ -1386,4 +1559,34 @@ struct EnqueueAlert: Identifiable {
     var message: String
     /// Non-nil: the alert offers «Добавить»; nil — it's just an error.
     var confirm: (() -> Void)?
+}
+
+/// What app activation refreshes (safety net for FSEvents; changes themselves arrive as events).
+enum ActivationRefresh {
+    enum Git: Equatable { case none, all, only(Set<String>) }
+    struct Plan: Equatable {
+        var tasks: Bool
+        var git: Git
+    }
+    /// Activations closer than this to the last pass do nothing (as before).
+    static let minGap: TimeInterval = 60
+    /// Full git pass over all projects at most this often (like the R8 tree cache).
+    static let fullGap: TimeInterval = 15 * 60
+
+    /// - Parameters:
+    ///   - lastPass: last activation pass or full git pass; gates the task re-check as before.
+    ///   - lastFull: last git pass over all projects.
+    ///   - rescan: FSEvents reported `mustRescan` since then → full pass right away.
+    ///   - open: id of the open project, if any.
+    ///   - changed: projects with git events since the last pass.
+    static func plan(now: Date, lastPass: Date, lastFull: Date, rescan: Bool,
+                     open: String?, changed: Set<String>, hasProjects: Bool) -> Plan {
+        guard hasProjects else { return Plan(tasks: false, git: .none) }
+        let stale = now.timeIntervalSince(lastPass) > minGap
+        if rescan { return Plan(tasks: true, git: .all) }
+        guard stale else { return Plan(tasks: false, git: .none) }
+        if now.timeIntervalSince(lastFull) >= fullGap { return Plan(tasks: true, git: .all) }
+        let ids = changed.union(open.map { [$0] } ?? [])
+        return Plan(tasks: true, git: .only(ids))
+    }
 }

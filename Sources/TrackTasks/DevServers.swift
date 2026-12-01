@@ -14,6 +14,8 @@ final class DevServer: Identifiable {
     private(set) var detectedPort: Int?
     private(set) var exitCode: Int32?
     private(set) var error: String?
+    /// Last output, or start: the idle countdown goes from it.
+    private(set) var lastOutput = Date()
     @ObservationIgnored fileprivate(set) var pty: PtyProcess?
 
     var isRunning: Bool { pty != nil && exitCode == nil && error == nil }
@@ -39,7 +41,11 @@ final class DevServer: Identifiable {
                 onData: { [weak self] bytes in MainActor.assumeIsolated { self?.append(bytes) } },
                 onExit: { [weak self] code in
                     DevServers.ledger.release(port: port)
-                    MainActor.assumeIsolated { self?.exitCode = code }
+                    MainActor.assumeIsolated {
+                        self?.exitCode = code
+                        DevServers.shared.onEvent?()
+                        DevServers.shared.checkIdle()
+                    }
                 })
         } catch {
             self.error = error.localizedDescription
@@ -49,11 +55,19 @@ final class DevServer: Identifiable {
     }
 
     private func append(_ bytes: [UInt8]) {
+        lastOutput = Date()
+        if DevServers.shared.idle.contains(id) { DevServers.shared.checkIdle() }
         log = RunCommands.trimLog(log + RunCommands.plain(String(decoding: bytes, as: UTF8.self)))
-        if detectedPort == nil { detectedPort = RunCommands.port(in: log) }
+        if detectedPort == nil, let p = RunCommands.port(in: log) {
+            detectedPort = p
+            DevServers.shared.onEvent?()
+        }
     }
 
     func stop() { pty?.terminate() }
+
+    /// Quiet for longer than the threshold and not in use (preview, running task): «простаивает».
+    var isIdle: Bool { DevServers.shared.idle.contains(id) }
 }
 
 /// Dev servers of all folders. Processes are also in a lock-protected registry: a worktree is removed from background threads.
@@ -74,7 +88,58 @@ final class DevServers {
     nonisolated static let ledger = PortLedger()
 
     private(set) var servers: [String: [DevServer]] = [:]
+    /// A server got its port or exited: wakes «Главный».
+    @ObservationIgnored var onEvent: (() -> Void)?
     static let firstPort = 3000
+
+    nonisolated static let idleMinutesKey = "devIdleMinutes"
+    nonisolated static let autoStopKey = "devIdleAutoStop"
+    static var idleMinutes: Int {
+        let m = UserDefaults.standard.integer(forKey: idleMinutesKey)
+        return m == 0 ? DevIdlePolicy.defaultMinutes : min(max(m, DevIdlePolicy.minutesRange.lowerBound), DevIdlePolicy.minutesRange.upperBound)
+    }
+    static var autoStop: Bool { UserDefaults.standard.bool(forKey: autoStopKey) }
+
+    /// Servers marked «простаивает»; filled by the one-shot timer.
+    private(set) var idle: Set<UUID> = []
+    /// Open preview windows per server (there may be several).
+    private(set) var previewOpen: [UUID: Int] = [:]
+    /// Is a task running in the folder (set by the app).
+    @ObservationIgnored var folderBusy: (URL) -> Bool = { _ in false }
+    @ObservationIgnored private var idleTimer: DispatchWorkItem?
+    @ObservationIgnored private(set) var idleDeadline: Date?
+
+    func setPreview(_ server: UUID, open: Bool) {
+        let n = (previewOpen[server] ?? 0) + (open ? 1 : -1)
+        previewOpen[server] = n > 0 ? n : nil
+        checkIdle()
+    }
+
+    private func snapshot(_ s: DevServer) -> DevIdlePolicy.Server {
+        .init(running: s.isRunning, lastOutput: s.lastOutput, previewOpen: previewOpen[s.id] != nil, taskRunning: folderBusy(s.folder))
+    }
+
+    /// Marks idle servers, stops them if auto-stop is on, and arms one timer for the nearest deadline (none without running servers).
+    func checkIdle(now: Date = Date()) {
+        idleTimer?.cancel()
+        idleTimer = nil
+        idleDeadline = nil
+        let minutes = Self.idleMinutes, auto = Self.autoStop
+        var marked: Set<UUID> = []
+        var snaps: [DevIdlePolicy.Server] = []
+        for s in servers.values.joined() where s.isRunning {
+            let snap = snapshot(s)
+            snaps.append(snap)
+            if DevIdlePolicy.shouldAutoStop(snap, now: now, minutes: minutes, autoStop: auto) { s.stop() }
+            else if DevIdlePolicy.isIdle(snap, now: now, minutes: minutes) { marked.insert(s.id) }
+        }
+        if idle != marked { idle = marked }
+        guard let next = DevIdlePolicy.nextCheck(snaps, now: now, minutes: minutes) else { return }
+        idleDeadline = next
+        let item = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.checkIdle() } }
+        idleTimer = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(next.timeIntervalSince(now), 1), execute: item)
+    }
 
     private init() {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
@@ -102,6 +167,7 @@ final class DevServers {
             }
         }
         servers[folder.path] = list
+        checkIdle()
     }
 
     func stop(in folder: URL) { for s in servers(in: folder) { s.stop() } }
@@ -154,6 +220,10 @@ struct DevServerPanel: View {
         let list = servers.servers(in: folder)
         VStack(alignment: .leading, spacing: 10) {
             Text("Dev-сервер").font(.headline)
+            let tabs = Terminals.shared.tabs.values.joined().filter(\.isRunning).count
+            if tabs > 0 {
+                Text("Открыто вкладок терминала: \(tabs)").font(.caption).foregroundStyle(.secondary)
+            }
             if run.isEmpty && list.isEmpty {
                 Text("В about.md нет поля `run:`. Одна команда: `run: npm run dev`, несколько: `run: {\"web\": \"npm run dev\", \"api\": \"go run .\"}`. Порт придёт в переменной PORT.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -192,7 +262,14 @@ struct DevServerPanel: View {
                 Text(s.command.name).font(.subheadline.weight(.semibold))
                 Text(s.isRunning ? "порт \(s.port)" : (s.error ?? "завершён, код \(s.exitCode ?? 0)"))
                     .font(.caption).foregroundStyle(.secondary)
+                if s.isIdle {
+                    Text("простаивает").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                        .help("Нет вывода дольше \(DevServers.idleMinutes) мин, предпросмотр закрыт, задачи в папке нет")
+                }
                 Spacer()
+                if s.isIdle {
+                    Button("Остановить") { s.stop() }
+                }
                 if s.isRunning, let job {
                     Button("Превью") { openWindow(id: PreviewView.windowID, value: PreviewTarget(job: job, server: s.id)) }
                         .help("Страница в окне TrackTasks: выбрать элемент и написать агенту")

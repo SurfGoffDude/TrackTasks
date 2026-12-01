@@ -4,10 +4,26 @@ import AppKit
 import SwiftUI
 
 enum AppMode: String, CaseIterable, Identifiable {
-    case work, personal
+    case work, files, personal
     var id: String { rawValue }
-    var title: String { self == .work ? "Работа" : "Личное" }
-    var icon: String { self == .work ? "briefcase" : "person" }
+    var title: String {
+        switch self {
+        case .work: "Код"
+        case .files: "Файлы"
+        case .personal: "Личное"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .work: "chevron.left.forwardslash.chevron.right"
+        case .files: "folder"
+        case .personal: "person"
+        }
+    }
+
+    static func saved(in defaults: UserDefaults = .standard) -> AppMode {
+        AppMode(rawValue: defaults.string(forKey: "appMode") ?? "") ?? .work
+    }
 }
 
 enum RepeatRule: String, CaseIterable, Identifiable, Sendable {

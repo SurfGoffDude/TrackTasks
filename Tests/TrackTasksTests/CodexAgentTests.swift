@@ -126,7 +126,7 @@ import TrackTasksCore
             let run = try #require(a.runs.first)
             run.onPermission?(AgentPermission(id: "1", tool: "Bash", title: "rm"))
             #expect(run.answers.isEmpty == !bypass)
-            if !bypass { #expect(run.request?.bypassPermissions == false) }
+            if !bypass { #expect(run.request?.permissionMode == .ask) }
             run.finish { $0.stopped = true }
         }
     }

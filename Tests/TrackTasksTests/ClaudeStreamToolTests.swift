@@ -43,6 +43,21 @@ struct ClaudeStreamToolTests {
         #expect(seen.events == [.tool("$ ls -la")])
     }
 
+    @Test func permissionModeFromInit() {
+        func run(_ asked: AgentPermissionMode, _ field: String) -> ([AgentEvent], String?) {
+            let seen = Seen(), s = ClaudeStream(permissionMode: asked)
+            s.onEvent = { seen.events.append($0) }
+            let line = #"{"type":"system","subtype":"init","session_id":"s","model":"m"\#(field)}"# + "\n"
+            s.consume(Data((line + line).utf8))
+            return (seen.events, s.stats.permissionMode)
+        }
+        // Said once, though `init` came twice.
+        #expect(run(.auto, #","permissionMode":"default""#) == ([.notice("Auto mode недоступен, работает режим «default»")], "default"))
+        #expect(run(.auto, #","permissionMode":"auto""#) == ([], "auto"))
+        #expect(run(.auto, "") == ([], nil))
+        #expect(run(.ask, #","permissionMode":"default""#) == ([], "default"))
+    }
+
     @Test func errorAndBlocks() {
         let (seen, _) = read([result(#"[{"type":"text","text":"нет"},{"type":"image","source":{}}]"#, error: "true"), result("null")])
         #expect(seen.results[0] == ("t1", "нет\n[изображение]", true))

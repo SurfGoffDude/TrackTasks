@@ -94,7 +94,7 @@ public enum UpdatePolicy {
 
     /// What must not be cut off by a restart.
     public enum Busy: Hashable, Sendable {
-        case task(String), merge(String), git, terminal(Int), server(Int), chat
+        case task(String), merge(String), git, terminal(Int), server(Int), chat, deploy(String)
 
         public var text: String {
             switch self {
@@ -104,6 +104,7 @@ public enum UpdatePolicy {
             case .terminal(let n): "открыты процессы терминала: \(n)"
             case .server(let n): "запущены dev-серверы: \(n)"
             case .chat: "Claude отвечает в чате"
+            case .deploy(let t): "идёт деплой \(t)"
             }
         }
     }

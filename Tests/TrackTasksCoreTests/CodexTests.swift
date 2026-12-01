@@ -145,7 +145,7 @@ struct Driver {
 
     @Test(arguments: [Lines.thread("dangerFullAccess"), Lines.thread("readOnly"), Lines.thread(approval: "never")])
     func widerRightsStopTheRun(thread: String) {
-        var d = Driver(AgentRequest(cwd: URL(fileURLWithPath: "/p"), prompt: "x", access: .coding, bypassPermissions: true))
+        var d = Driver(AgentRequest(cwd: URL(fileURLWithPath: "/p"), prompt: "x", access: .coding, permissionMode: .bypass))
         d.feed(Lines.initialize, Lines.account, Lines.config, thread)
         #expect(d.finished && d.s.result.cannotStart && d.params("turn/start") == nil)
     }

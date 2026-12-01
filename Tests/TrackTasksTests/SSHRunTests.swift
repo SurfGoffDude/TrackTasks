@@ -4,14 +4,15 @@ import TrackTasksCore
 @testable import TrackTasks
 
 /// A real sshd on 127.0.0.1 with its own keys, claude is a stand-in. Nothing of the user's is touched.
-@MainActor @Suite(.serialized) final class SSHRunTests {
+/// Every test has its own folder, port and keys: they run in parallel.
+@MainActor final class SSHRunTests {
     let dir: URL, main: URL, wt: URL
     let server: RemoteServer
     let transport: RemoteTransport
     let cleanup: RemoteCleanup
     private let sshd: Process
 
-    init() throws {
+    init() async throws {
         dir = URL(fileURLWithPath: "/private/tmp/tt-ssh-\(UUID().uuidString.prefix(8))")
         let fm = FileManager.default
         main = dir.appendingPathComponent("main")
@@ -27,8 +28,9 @@ import TrackTasksCore
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
             p.arguments = ["-ec", "cd '\(dir.path)'; " + cmd]
             p.standardOutput = FileHandle.nullDevice
+            let waitForExit = p.exitWaiter()
             try p.run()
-            p.waitUntilExit()
+            waitForExit()
             try #require(p.terminationStatus == 0)
         }
         try sh("""
@@ -74,10 +76,13 @@ import TrackTasksCore
         sshd.standardInput = FileHandle.nullDevice
         try sshd.run()
         // A test without sshd would prove nothing: it must be visible.
-        for i in 0... {
-            if SSHAgent.check(server, transport: transport).hasPrefix("Готово") { break }
-            try #require(i < 25, "sshd не поднялся: проверки на настоящем ssh не выполнены")
-            usleep(200_000)
+        // Time, not tries: under a full parallel run one check alone can take seconds.
+        let deadline = ContinuousClock.now + .seconds(60)
+        while true {
+            let server = server, transport = transport
+            if await OwnThread.run({ SSHAgent.check(server, transport: transport) }).hasPrefix("Готово") { break }
+            try #require(ContinuousClock.now < deadline, "sshd не поднялся: проверки на настоящем ssh не выполнены")
+            try await Task.sleep(for: .milliseconds(200))
         }
     }
 
@@ -98,8 +103,9 @@ import TrackTasksCore
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
         p.arguments = ["-f", dir.path + "/ssh_config"]
+        let waitForExit = p.exitWaiter()
         try? p.run()
-        p.waitUntilExit()
+        waitForExit()
     }
     private func until(_ what: String = "", _ ok: () -> Bool) async throws {
         for _ in 0..<1500 where !ok() { try await Task.sleep(for: .milliseconds(20)) }
@@ -115,7 +121,7 @@ import TrackTasksCore
     private func remoteRun() -> RemoteRun { RemoteRun(server: server, id: RemoteRun.newID(), work: RemoteRun.key(wt.path), project: "p1") }
 
     private func start(_ run: RemoteRun? = nil, attach: Bool = false, prompt: String = "сделай", system: String = "", access: AgentAccess = .coding,
-                       cwd: URL? = nil, setup: String = "") throws -> (SSHRun, Watch, RemoteRun) {
+                       cwd: URL? = nil, setup: String = "", mode: AgentPermissionMode = .ask) throws -> (SSHRun, Watch, RemoteRun) {
         let run = run ?? remoteRun()
         let r = SSHRun(transport: transport, dataDir: dir.appendingPathComponent("data"), cleanup: cleanup), w = Watch()
         r.onEvent = { w.events.append($0) }
@@ -123,12 +129,20 @@ import TrackTasksCore
         r.onExit = { w.result = $0 }
         r.onReturned = { w.returned += 1 }
         r.onOffset = { w.offset = $0 }
-        try r.start(AgentRequest(cwd: cwd ?? wt, prompt: prompt, systemPrompt: system, access: access, remote: AgentRemote(
+        try r.start(AgentRequest(cwd: cwd ?? wt, prompt: prompt, systemPrompt: system, access: access, permissionMode: mode, remote: AgentRemote(
             run: run, attach: attach, main: main, taskPath: main.appendingPathComponent("tasks/t.md"), branch: "tracktasks/x", setup: setup)))
         return (r, w, run)
     }
 
     private func git(_ a: String...) -> String { Worktrees.git(a, in: wt).out }
+
+    @Test(arguments: [AgentPermissionMode.auto, .bypass]) func serverAlwaysAsks(mode: AgentPermissionMode) async throws {
+        try body("")
+        let (_, w, _) = try start(mode: mode)
+        try await until { w.result != nil }
+        #expect(text("args").contains("<--permission-mode>\n<acceptEdits>\n<--permission-prompt-tool>\n<stdio>\n"))
+        #expect(!text("args").contains("<auto>") && !text("args").contains("--dangerously-skip-permissions"))
+    }
 
     @Test func wholeTurn() async throws {
         try body("""

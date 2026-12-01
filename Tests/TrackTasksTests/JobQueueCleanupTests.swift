@@ -19,8 +19,7 @@ import TrackTasksCore
         store = base.appendingPathComponent("queue.json")
         for d in [app, api] {
             try fm.createDirectory(at: d, withIntermediateDirectories: true)
-            git("init", "-q", "-b", "main", at: d)
-            for (k, v) in ["user.name": "t", "user.email": "t@t", "commit.gpgsign": "false"] { git("config", k, v, at: d) }
+            git("init", "-q", "-b", "main", TestGit.template, at: d)
             try write("1\n", d, "f.txt")
             try write("gone\n", d, "g.txt")
             try write("*.log\n", d, ".gitignore")

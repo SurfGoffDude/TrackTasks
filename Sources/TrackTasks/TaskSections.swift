@@ -23,6 +23,7 @@ struct TaskSections: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            frozenSection
             let description = MD.withoutTasks(task.body)
             if !description.isEmpty {
                 section("Описание", icon: "text.alignleft", color: .secondary) {
@@ -39,6 +40,32 @@ struct TaskSections: View {
             DecisionsSection(task: $task, project: project)
             filesSection
             runsSection
+        }
+    }
+
+    // MARK: Frozen
+
+    /// As in the file, not as the window opened it: the write goes straight to the file.
+    @ViewBuilder
+    private var frozenSection: some View {
+        let saved = siblingsAndSelf.first { $0.id == task.id } ?? task
+        if Freeze.canChange(saved) {
+            let running = store.jobs.job(forTask: saved.id)?.state == .running
+            HStack(spacing: 10) {
+                if saved.isFrozen { FrozenBadge() }
+                Button {
+                    Task { await store.setFrozen([saved], !saved.frozenMark, projectID: project.id) }
+                } label: { Label(Freeze.title(for: [saved]), systemImage: "snowflake") }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .help(Freeze.hint(freezing: !saved.frozenMark, running: running))
+                if saved.isFrozen {
+                    Text("Очередь Claude её не выполняет, пока не разморозишь.").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .frozenLook(saved.isFrozen, radius: 12)
         }
     }
 

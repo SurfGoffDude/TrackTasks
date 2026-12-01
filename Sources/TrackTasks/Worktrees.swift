@@ -42,6 +42,7 @@ enum Worktrees {
         p.standardError = err
         p.standardInput = FileHandle.nullDevice
         Log.git.process("git", project: url.lastPathComponent, command: args.joined(separator: " "))
+        let waitForExit = p.exitWaiter()
         do { try p.run() } catch { return Result(ok: false, out: "", err: error.localizedDescription) }
         // Read both pipes concurrently so a chatty stderr can't block the process.
         nonisolated(unsafe) var errData = Data()
@@ -49,7 +50,7 @@ enum Worktrees {
         OwnThread.start(group: g) { errData = err.fileHandleForReading.readDataToEndOfFile() }
         let outData = out.fileHandleForReading.readDataToEndOfFile()
         g.wait()
-        p.waitUntilExit()
+        waitForExit()
         return Result(ok: p.terminationStatus == 0,
                       out: String(data: outData, encoding: .utf8) ?? "",
                       err: String(data: errData, encoding: .utf8) ?? "")

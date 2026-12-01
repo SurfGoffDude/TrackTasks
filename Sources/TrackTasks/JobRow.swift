@@ -7,6 +7,7 @@ struct JobRow: View {
     let job: Job
     /// Opened from «Ждёт тебя».
     var highlighted = false
+    @AppStorage("waitingForYouOpen") private var summaryOpen = true
     @State private var expanded = false
     @State var showReview = false
     @State var panel: Panel?
@@ -27,6 +28,7 @@ struct JobRow: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassEffect(.regular.tint(stateColor.opacity(0.08)), in: .rect(cornerRadius: 16))
+        .frozenLook(store.jobs.isFrozen(job), radius: 16)
         .overlay {
             if highlighted { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.accentColor, lineWidth: 2) }
         }
@@ -57,6 +59,10 @@ struct JobRow: View {
                             Text("·")
                             Label(s.title, systemImage: "network").labelStyle(CompactLabel())
                                 .help("Работает на сервере, результат возвращается в worktree")
+                        }
+                        if store.jobs.isFrozen(job) {
+                            Text("·")
+                            FrozenBadge()
                         }
                         if job.fullAccess {
                             Text("·")
@@ -109,7 +115,7 @@ struct JobRow: View {
             }
             JobRowPipeline(job: job, prominent: guide.card == .pipeline)
             JobQuestionsCard(job: job)
-            PlanApprovalCard(job: job, prominent: guide.card == .plan)
+            PlanApprovalCard(job: job, prominent: guide.card == .plan && !covered(.plan))
             if !job.lastLine.isEmpty, job.lastLine != guide.reason {
                 Text(job.lastLine)
                     .font(.callout)
@@ -215,7 +221,12 @@ struct JobRow: View {
 
     /// One request at a time has the main button and its shortcut.
     private var firstPermission: String? {
-        (job.permissions.first ?? children.lazy.filter(\.isActive).compactMap(\.permissions.first).first).map(\.id)
+        covered(.permission) ? nil : store.jobs.permissionRequests(job).first?.request.id
+    }
+
+    /// «Ждёт тебя» is open and answers this card's request itself: the main button and its shortcut are there.
+    private func covered(_ tag: JobQueue.Ask.Tag) -> Bool {
+        summaryOpen && JobQueue.covered(store.jobs.asks(store.jobs.waitingForYou), job, tag)
     }
 
     /// What is going on, why, and what to do next.

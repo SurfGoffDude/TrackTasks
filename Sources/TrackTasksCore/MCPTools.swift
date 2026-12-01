@@ -65,7 +65,7 @@ final class MCPTools {
         sub["project"] = project
         return [
             Tool(name: "list_projects", about: "Проекты TrackTasks: имя, папка, категория.", readOnly: true, args: [:]),
-            Tool(name: "list_tasks", about: "Задачи проекта, по умолчанию открытые. ready — только todo без незакрытых зависимостей.",
+            Tool(name: "list_tasks", about: "Задачи проекта, по умолчанию открытые. ready — только todo без незакрытых зависимостей и не замороженные (frozen).",
                  readOnly: true, args: filters.merging(["ready": Arg(kind: .bool, about: "можно начинать сейчас")]) { a, _ in a }),
             Tool(name: "search_tasks", about: "Поиск по названию, имени файла и тексту задач: все слова запроса.", readOnly: true,
                  args: filters.merging(["query": Arg(kind: .string, about: "слова", required: true)]) { a, _ in a }),

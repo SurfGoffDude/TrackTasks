@@ -151,13 +151,17 @@ extension DevServers {
 
 extension RestartGate {
     /// Everything the app may be doing.
-    static func busy(jobs: JobQueue, terminals: Terminals? = nil, servers: Int? = nil, chat: Bool) -> [UpdatePolicy.Busy] {
+    /// `files`: titles of the running tasks of the «Файлы» queue.
+    static func busy(jobs: JobQueue, terminals: Terminals? = nil, servers: Int? = nil, deploys: DeployRunner? = nil, chat: Bool, files: [String] = []) -> [UpdatePolicy.Busy] {
         var out = jobs.restartBusy
+        out += files.map(UpdatePolicy.Busy.task)
         if MergeToken.anyLive, !out.contains(where: { if case .merge = $0 { true } else { false } }) { out.append(.merge("")) }
         let tabs = (terminals ?? .shared).liveCount, servers = servers ?? DevServers.shared.liveCount
         if tabs > 0 { out.append(.terminal(tabs)) }
         if servers > 0 { out.append(.server(servers)) }
         if chat { out.append(.chat) }
+        // A deploy cut off halfway: nobody knows what is left on the server.
+        out += (deploys ?? .shared).busy
         return out
     }
 }

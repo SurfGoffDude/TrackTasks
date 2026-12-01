@@ -14,7 +14,14 @@ extension JobQueue {
     func tryEnqueue(_ tasks: [TaskItem], project: Project, chain: Bool = false, waves: Bool = false,
                     confirmed: Bool = false, autoDependencies: Bool = true, ensureGit: (_ projectID: String) -> String?) -> EnqueueResult {
         let byName = Dictionary(project.tasks.map { ($0.fileName, $0) }, uniquingKeysWith: { a, _ in a })
-        let tasks = tasks.filter { $0.folder == .active }
+        let active = tasks.filter { $0.folder == .active }
+        func isFrozen(_ t: TaskItem) -> Bool { (byName[t.fileName] ?? t).isFrozen }
+        let tasks = active.filter { !isFrozen($0) }
+        // Frozen tasks are skipped among others; alone they are refused.
+        if !tasks.contains(where: { $0.status != .done }) {
+            let names = active.filter(isFrozen).map { "«\($0.title)»" }
+            if !names.isEmpty { return .failed((names.count == 1 ? "Задача заморожена: " : "Задачи заморожены: ") + names.joined(separator: ", ")) }
+        }
         let nodes = project.dependencyNodes
         let queued = Set(project.tasks.filter { blockingJob(forTask: $0.id) != nil }.map(\.fileName))
         let targets = tasks.filter { $0.status != .done }.map(\.fileName)
@@ -36,6 +43,11 @@ extension JobQueue {
             case .success(let o):
                 order = o
             }
+        }
+        // Never unfrozen nor added by itself, in no mode.
+        if let dep = order.first(where: { byName[$0]?.isFrozen == true }) {
+            let of = order.first { byName[$0]?.depends.contains(dep) == true }.flatMap { byName[$0]?.title } ?? dep
+            return .failed("«\(of)» зависит от замороженной задачи «\(byName[dep]?.title ?? dep)»")
         }
         let extra = order.filter { !targets.contains($0) }
         let now = Date(), mode = dangerMode()

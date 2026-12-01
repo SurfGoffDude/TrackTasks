@@ -20,7 +20,7 @@ extension JobQueue {
             p.worktree.map { (name: p.repoName, command: single ? Optional(command) : nil, dir: $0.path, project: p.cwd) }
         }
         job.verifying = true
-        Task.detached(priority: .userInitiated) {
+        Task.detached(priority: .utility) {
             var r = Verify.Result(ok: true, output: "")
             var passed: [String] = []
             var skipped = false, isTask = false
@@ -36,10 +36,15 @@ extension JobQueue {
                 // Waits for the project's check lock and the check itself, up to half an hour.
                 let check = command
                 let p = await OwnThread.run {
-                    Verify.run(check, taskGate, in: c.dir, project: c.project) { p in
+                    // Polled while waiting for a slot of the shared limit.
+                    let stop = { DispatchQueue.main.sync { MainActor.assumeIsolated { job.cancelRequested } } }
+                    return Verify.run(check, taskGate, in: c.dir, project: c.project, cancelled: stop, onWait: {
+                        Task { @MainActor in if job.verifying { job.lastLine = Verify.waitLine } }
+                    }) { p in
                         Task { @MainActor in
                             guard job.verifying else { return }
                             job.verifyProcess = p
+                            if job.lastLine == Verify.waitLine { job.lastLine = "Проверка" }
                             if job.cancelRequested { p.kill() }
                         }
                     }
@@ -87,6 +92,12 @@ extension JobQueue {
                 } else if self.pipelineTask(job)?.pipeline?.overBudget == true {
                     job.verifyFailed = true
                     job.verifyNote = "Проверка не прошла, бюджет пайплайна исчерпан: \(command)"
+                    job.log.append("⚙︎ ✗ " + job.verifyNote + "\n" + r.output)
+                    self.finish(job, .done)
+                } else if self.isFrozen(job) || self.frozenOnDisk(job) {
+                    // The run is over, a correction would be a new one.
+                    job.verifyFailed = true
+                    job.verifyNote = "Проверка не прошла, задача заморожена — исправление не запущено: \(command)\(place)"
                     job.log.append("⚙︎ ✗ " + job.verifyNote + "\n" + r.output)
                     self.finish(job, .done)
                 } else if job.verifyAttempts < Self.maxVerifyAttempts, job.sessionID != nil || !self.capabilities(job).contains(.resume) {
@@ -147,14 +158,55 @@ enum Verify {
     }
 
     /// The project's check and the task's own under one lock.
-    static func run(_ command: String, _ task: TaskVerifyGate?, in dir: URL, project: URL, onStart: ((RunningCommand) -> Void)? = nil) -> Pair {
+    static func run(_ command: String, _ task: TaskVerifyGate?, in dir: URL, project: URL, cancelled: @escaping () -> Bool = { false },
+                    onWait: (() -> Void)? = nil, onStart: ((RunningCommand) -> Void)? = nil) -> Pair {
         let gate = gates.gate(TaskRepos.canonical(project))
         gate.lock(); defer { gate.unlock() }
-        return pair(command, task, in: dir, onStart: onStart)
+        return pair(command, task, in: dir, cancelled: cancelled, onWait: onWait, onStart: onStart)
     }
 
-    /// The check itself; the caller holds the project's lock (it isn't recursive).
-    static func execute(_ command: String, in dir: URL, timeout: TimeInterval = Verify.timeout, onStart: ((RunningCommand) -> Void)? = nil) -> Result {
+    static let waitLine = "Ждёт проверку другого проекта"
+    static let stoppedBeforeStart = "Проверка остановлена до начала"
+    /// How many checks of all projects run at once (Settings); 0 — the default.
+    static let limitKey = "verifyLimit"
+    static let limitRange = 1...8
+    static let slots = Slots { min(max(UserDefaults.standard.integer(forKey: limitKey), limitRange.lowerBound), limitRange.upperBound) }
+
+    /// The shared limit of checks of all projects. Lock order: the project's lock, then a slot — a slot is held only
+    /// while the command runs and nothing else is waited for meanwhile, so it can't deadlock with merges or project locks.
+    final class Slots: @unchecked Sendable {
+        private let cond = NSCondition()
+        private var used = 0
+        private let limit: () -> Int
+        init(limit: @escaping () -> Int) { self.limit = limit }
+
+        var busy: Int { cond.lock(); defer { cond.unlock() }; return used }
+
+        /// false — cancelled while waiting; no slot is taken then. `onWait` — once, if it has to wait.
+        func acquire(cancelled: () -> Bool = { false }, onWait: (() -> Void)? = nil) -> Bool {
+            cond.lock(); defer { cond.unlock() }
+            var told = false
+            while used >= limit() {
+                if cancelled() { return false }
+                if !told { told = true; onWait?() }
+                _ = cond.wait(until: Date().addingTimeInterval(0.3))
+            }
+            used += 1
+            return true
+        }
+
+        func release() {
+            cond.lock(); used -= 1; cond.broadcast(); cond.unlock()
+        }
+    }
+
+    /// The check itself; the caller holds the project's lock (it isn't recursive). Takes a slot of the shared limit
+    /// first: waiting for it isn't part of `timeout`.
+    static func execute(_ command: String, in dir: URL, timeout: TimeInterval = Verify.timeout, slots: Slots = Verify.slots,
+                        cancelled: () -> Bool = { false }, onWait: (() -> Void)? = nil,
+                        onStart: ((RunningCommand) -> Void)? = nil) -> Result {
+        guard slots.acquire(cancelled: cancelled, onWait: onWait) else { return Result(ok: false, output: stoppedBeforeStart) }
+        defer { slots.release() }
         if ContainerStore.shared.isContainer(dir) {
             let t0 = Date()
             let r = ContainerStore.shared.run(command, in: dir, timeout: timeout, onStart: onStart)
@@ -173,6 +225,8 @@ enum Verify {
         p.standardOutput = pipe
         p.standardError = pipe
         p.standardInput = FileHandle.nullDevice
+        // Less in the way of the user's work; the command's own children inherit it.
+        p.qualityOfService = .utility
         var data = Data()
         let lock = NSLock()
         pipe.fileHandleForReading.readabilityHandler = { h in

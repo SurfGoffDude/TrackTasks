@@ -84,6 +84,10 @@ public struct TaskItem: Identifiable, Hashable, Sendable {
     public var plan = false
     /// `plan: false`: no plan even for a large task.
     public var planOff = false
+    /// Frontmatter `frozen: true` as written: the background queue doesn't run the task until a person unfreezes it.
+    public var frozenMark = false
+    /// The mark of a done task means nothing.
+    public var isFrozen: Bool { frozenMark && status != .done }
     /// Frontmatter `source:`: URL of the GitHub issue the task was imported from. Its text is untrusted.
     public var source = ""
     /// Frontmatter `automation:` — file of the schedule that created the task. Such work is never merged automatically.
@@ -394,6 +398,7 @@ public enum Codec {
         t.size = ["s", "m", "l"].contains(Frontmatter.word(f["size"])) ? Frontmatter.word(f["size"]) : ""
         t.plan = ["true", "yes", "да"].contains(Frontmatter.word(f["plan"]))
         t.planOff = ["false", "no", "нет"].contains(Frontmatter.word(f["plan"]))
+        t.frozenMark = ["true", "yes", "да"].contains(Frontmatter.word(f["frozen"]))
         t.source = Frontmatter.unquote((f["source"] ?? "").trimmingCharacters(in: .whitespaces))
         t.automation = Frontmatter.unquote(Frontmatter.stripComment(f["automation"] ?? ""))
         t.mainFolderOnly = Frontmatter.word(f["worktree"]) == "never"
@@ -405,6 +410,7 @@ public enum Codec {
     }
 
     /// Canonical task file: fixed key order, no trailing spaces (`completed:` stays bare when empty).
+    /// `frozen` goes last: there the app adds it to an existing file (`serialize(_:updating:)`).
     public static func serialize(_ t: TaskItem) -> String {
         """
         ---
@@ -412,7 +418,7 @@ public enum Codec {
         status: \(t.status.rawValue)
         priority: \(t.priority.rawValue)
         created: \(t.created)
-        completed:\(t.completed.isEmpty ? "" : " " + t.completed)\(t.size.isEmpty ? "" : "\nsize: " + t.size)\(t.plan ? "\nplan: true" : t.planOff ? "\nplan: false" : "")\(t.mainFolderOnly ? "\nworktree: never" : "")\(t.agent.isEmpty ? "" : "\nagent: " + t.agent)\(t.workflow.isEmpty ? "" : "\nworkflow: " + t.workflow)\(t.source.isEmpty ? "" : "\nsource: " + t.source)\(t.automation.isEmpty ? "" : "\nautomation: " + t.automation)\(Milestone.clean(t.milestone).isEmpty ? "" : "\nmilestone: " + Frontmatter.quote(Milestone.clean(t.milestone)))\(t.parent.isEmpty ? "" : "\nparent: " + t.parent)\(t.depends.isEmpty ? "" : "\ndepends: [" + t.depends.joined(separator: ", ") + "]")\(t.files.isEmpty ? "" : "\nfiles: [" + t.files.joined(separator: ", ") + "]")\(t.repos.isEmpty ? "" : "\nrepos: [" + t.repos.joined(separator: ", ") + "]")\(t.verify.isEmpty ? "" : "\nverify: " + Frontmatter.quote(t.verify))
+        completed:\(t.completed.isEmpty ? "" : " " + t.completed)\(t.size.isEmpty ? "" : "\nsize: " + t.size)\(t.plan ? "\nplan: true" : t.planOff ? "\nplan: false" : "")\(t.mainFolderOnly ? "\nworktree: never" : "")\(t.agent.isEmpty ? "" : "\nagent: " + t.agent)\(t.workflow.isEmpty ? "" : "\nworkflow: " + t.workflow)\(t.source.isEmpty ? "" : "\nsource: " + t.source)\(t.automation.isEmpty ? "" : "\nautomation: " + t.automation)\(Milestone.clean(t.milestone).isEmpty ? "" : "\nmilestone: " + Frontmatter.quote(Milestone.clean(t.milestone)))\(t.parent.isEmpty ? "" : "\nparent: " + t.parent)\(t.depends.isEmpty ? "" : "\ndepends: [" + t.depends.joined(separator: ", ") + "]")\(t.files.isEmpty ? "" : "\nfiles: [" + t.files.joined(separator: ", ") + "]")\(t.repos.isEmpty ? "" : "\nrepos: [" + t.repos.joined(separator: ", ") + "]")\(t.verify.isEmpty ? "" : "\nverify: " + Frontmatter.quote(t.verify))\(t.frozenMark ? "\nfrozen: true" : "")
         ---
 
         \(t.body)
@@ -437,6 +443,7 @@ public enum Codec {
         if old.completed != t.completed || f["completed"] == nil { set("completed", t.completed, bare: true) }
         if old.size != t.size { set("size", t.size) }
         if old.plan != t.plan { set("plan", t.plan ? "true" : "") }
+        if old.frozenMark != t.frozenMark { set("frozen", t.frozenMark ? "true" : "") }
         if old.mainFolderOnly != t.mainFolderOnly { set("worktree", t.mainFolderOnly ? "never" : "") }
         if old.agent != t.agent { set("agent", t.agent) }
         if old.workflow != t.workflow { set("workflow", t.workflow) }

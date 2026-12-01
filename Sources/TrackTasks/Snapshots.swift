@@ -172,6 +172,28 @@ extension Job {
     }
 }
 
+extension Job {
+    /// For the export of sessions. `make` reads the session file: call off the main thread.
+    struct DumpSource: Sendable {
+        var id: String
+        var task: String?
+        var started: Date
+        var snapshot: SnapshotSource
+
+        /// nil: the session file exists and is exported itself.
+        func make() -> SessionDump.PartialJob? {
+            let s = snapshot.make()
+            guard s.partial else { return nil }
+            return .init(id: id, session: snapshot.session, task: task, started: started, snapshot: s)
+        }
+    }
+
+    func dumpSource(agent: String, kind: String) -> DumpSource {
+        DumpSource(id: id.uuidString, task: taskPath.map { ($0 as NSString).lastPathComponent }, started: created,
+                   snapshot: snapshotSource(agent: agent, kind: kind))
+    }
+}
+
 /// Opening it uses no network; a gist is created only after the question.
 struct SnapshotSheet: View {
     @Environment(Store.self) private var store

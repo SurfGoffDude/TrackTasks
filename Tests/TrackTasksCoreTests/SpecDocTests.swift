@@ -45,3 +45,39 @@ struct SpecDocTests {
         #expect(p.specURL.lastPathComponent == "SPECTRACK.md")
     }
 }
+
+@Suite("SpecDoc debts")
+struct SpecDocDebtsTests {
+    let body = """
+    Сделано.
+
+    ## Находки
+    - `base_price` услуги — в рублях.
+
+    ## Долги
+    - Пакет `notification_client.go` не используется, но не удалён.
+    - Нет страницы `/chats/{id}`: ссылка после принятия отклика ведёт в никуда.
+      Нужна отдельной задачей.
+
+    ## Заметки
+    - 26.11 — ок
+    """
+
+    @Test func debtsAreTheirOwnSection() {
+        #expect(SpecDoc.debts(in: body) == [
+            "Пакет `notification_client.go` не используется, но не удалён.",
+            "Нет страницы `/chats/{id}`: ссылка после принятия отклика ведёт в никуда. Нужна отдельной задачей.",
+        ])
+        #expect(SpecDoc.findings(in: body) == ["`base_price` услуги — в рублях."])
+        let left = SpecDoc.removingDebts(from: body)
+        #expect(!left.contains("## Долги") && left.contains("## Находки") && left.contains("## Заметки"))
+        #expect(SpecDoc.debts(in: "без разделов").isEmpty)
+    }
+
+    @Test func debtTaskTitleIsTheFirstSentence() {
+        let d = SpecDoc.debtTask("Нет страницы `/chats/{id}`: ссылка ведёт в никуда. Нужна задача.", task: "x.md")
+        #expect(d.title == "Нет страницы `/chats/{id}`")
+        #expect(d.body.contains("tasks/x.md") && d.body.contains("ссылка ведёт в никуда"))
+        #expect(SpecDoc.debtTask(String(repeating: "я", count: 200), task: "x.md").title.count == 80)
+    }
+}

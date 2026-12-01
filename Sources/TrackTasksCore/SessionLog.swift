@@ -202,6 +202,32 @@ public enum SessionProject {
     }
 }
 
+/// Project and task of a session: the same for the «Сессии» screen and the export.
+public struct SessionBinding: Sendable {
+    public var project: Project?
+    public var task: TaskItem?
+    /// The task was linked by hand.
+    public var manual: Bool
+
+    /// Order: manual link → queue job with this session → `tasks/<file>.md` of the first prompt.
+    /// A path that is not a task of the session's project (active, draft or archive) is skipped.
+    /// `projects` are keyed by path.
+    public static func resolve(_ s: ClaudeSessionInfo, projects: [String: Project], worktreesRoot: String,
+                               manual links: [String: String], queue jobTask: [String: String]) -> SessionBinding {
+        let pid = SessionProject.find(cwd: s.cwd, projects: Array(projects.keys), worktreesRoot: worktreesRoot)
+        return resolve(s, project: pid.flatMap { projects[$0] }, manual: links, queue: jobTask)
+    }
+
+    /// The same for a session whose project is already known.
+    public static func resolve(_ s: ClaudeSessionInfo, project: Project?,
+                               manual links: [String: String], queue jobTask: [String: String]) -> SessionBinding {
+        func task(_ path: String?) -> TaskItem? { path.flatMap { project?.task(path: $0) } }
+        let manual = task(links[s.id])
+        let linked = manual ?? task(jobTask[s.id]) ?? task(s.taskFile)
+        return SessionBinding(project: project, task: linked, manual: manual != nil)
+    }
+}
+
 extension SessionLog {
     /// `<id>.jsonl` in one of the folders of `~/.claude/projects`.
     public static func file(session id: String, in projects: URL) -> String? {

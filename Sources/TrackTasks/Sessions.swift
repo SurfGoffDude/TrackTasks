@@ -21,24 +21,56 @@ final class SessionBrowser {
         didSet { UserDefaults.standard.set(sourceFilter.rawValue, forKey: Self.sourceKey) }
     }
 
-    @ObservationIgnored private let library = SessionLibrary(root: SessionBrowser.root)
+    /// One index for the screen and the export.
+    nonisolated static let library = SessionLibrary(root: SessionBrowser.root)
+    private var library: SessionLibrary { Self.library }
     @ObservationIgnored private var watcher: FileWatcher?
     @ObservationIgnored private var searchGen = 0
     @ObservationIgnored private var lastProgress = Date.distantPast
 
+    /// One watcher for the screen and for the auto export; it lives while either needs it.
+    @ObservationIgnored private var screenOpen = false
+    @ObservationIgnored private var autoWatch = false
+
     func start() {
-        guard watcher == nil else { return }
-        watcher = FileWatcher(paths: [Self.root.path], latency: 5) { [weak self] events in
-            guard events.contains(where: { $0.mustRescan || ($0.path.hasSuffix(".jsonl") && !$0.path.contains("/subagents/")) })
-            else { return }
-            Task { @MainActor in await self?.refresh() }
-        }
+        screenOpen = true
+        updateWatcher()
         Task { await refresh() }
         // Chats from before the app marked their sessions.
-        Task { AppSessions.chats.add(await Task.detached(priority: .utility) { ChatHistory.sessionIDs() }.value) }
+        Task { AppSessions.chats.add(await Task.detached(priority: .utility) { ChatHistory.allSessionIDs() }.value) }
     }
 
-    func stop() { watcher = nil }
+    func stop() {
+        screenOpen = false
+        updateWatcher()
+    }
+
+    /// Some project exports its sessions by itself: file changes are followed even with the screen closed.
+    func watchForExport(_ on: Bool) {
+        autoWatch = on
+        updateWatcher()
+    }
+
+    private func updateWatcher() {
+        guard screenOpen || autoWatch else { return watcher = nil }
+        guard watcher == nil else { return }
+        let root = Self.root.path
+        watcher = FileWatcher(paths: [root], latency: 5) { [weak self] events in
+            let rescan = events.contains(where: \.mustRescan)
+            let list = events.contains(where: { $0.mustRescan || ($0.path.hasSuffix(".jsonl") && !$0.path.contains("/subagents/")) })
+            // Subagent files count for the export.
+            let ids = Set(events.compactMap { $0.path.hasSuffix(".jsonl") ? SessionLog.sessionID(ofChanged: $0.path, root: root) : nil })
+            guard list || rescan || !ids.isEmpty else { return }
+            Task { @MainActor in await self?.changed(ids: ids, rescan: rescan, listChanged: list) }
+        }
+    }
+
+    private func changed(ids: Set<String>, rescan: Bool, listChanged: Bool) async {
+        if screenOpen, listChanged { await refresh() } else if autoWatch { await Self.library.refresh() }
+        guard autoWatch else { return }
+        let known = Dictionary(await Self.library.sessions().map { ($0.id, $0.cwd) }, uniquingKeysWith: { a, _ in a })
+        SessionAutoExport.shared.filesChanged(cwds: Set(ids.compactMap { known[$0] }), rescan: rescan)
+    }
 
     private func refresh() async {
         await library.refresh { done, total in

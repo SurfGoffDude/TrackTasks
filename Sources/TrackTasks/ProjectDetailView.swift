@@ -20,6 +20,7 @@ struct ProjectDetailView: View {
                 SpecCard(project: project) { editingDoc = $0 }
                 WorkflowsCard(project: project)
                 ProjectExpensesCard(project: project)
+                SessionExportCard(project: project)
                 TaskProblemsCard(project: project)
                 TaskBoard(project: project, editing: $editing)
             }
@@ -110,10 +111,9 @@ struct ProjectDetailView: View {
     }
 
     private var claudePanel: some View {
-        let intro = "Спроси Claude про «\(project.displayName)»: составить задачи, разобрать сделанное, спланировать."
-        return ClaudePanel(session: store.session(for: project), intro: intro, actions: projectActions) {
-            ChatTasks.markdown([(nil, project.tasks)])
-        }
+        let project = project, store = store
+        return SidebarChat(project: .init(name: project.displayName, path: project.url.path), legacy: { store.session(for: project) },
+                           actions: projectActions)
             .inspectorColumnWidth(min: 340, ideal: 420, max: 600)
     }
 
@@ -125,14 +125,15 @@ struct ProjectDetailView: View {
     }
 
     private var projectActions: [QuickAction] {
-        let s = store.session(for: project)
+        let store = store, project = project
+        func ask(_ prompt: String, _ label: String, _ model: ClaudeModel = .current) { store.askClaude(project, prompt: prompt, label: label, model: model) }
         return [
-            QuickAction(title: "Предложи задачи", icon: "wand.and.stars") { s.send(ClaudePrompts.suggest, display: "Предложи задачи", model: .planning) },
-            QuickAction(title: "Что сделано?", icon: "checklist") { s.send(ClaudePrompts.review, display: "Что сделано?") },
-            QuickAction(title: "Что дальше?", icon: "signpost.right") { s.send(ClaudePrompts.next, display: "Что дальше?") },
-            QuickAction(title: "Обнови about.md", icon: "doc.text") { s.send(ClaudePrompts.about, display: "Обнови about.md") },
-            QuickAction(title: "Обнови spectrack.md", icon: "doc.text.magnifyingglass") { s.send(ClaudePrompts.spec, display: "Обнови spectrack.md", model: .planning) },
-            QuickAction(title: "Задачи → новый формат", icon: "rectangle.3.group") { s.send(ClaudePrompts.restructure, display: "Привести задачи к новому формату", model: .planning) },
+            QuickAction(title: "Предложи задачи", icon: "wand.and.stars") { ask(ClaudePrompts.suggest, "Предложи задачи", .planning) },
+            QuickAction(title: "Что сделано?", icon: "checklist") { ask(ClaudePrompts.review, "Что сделано?") },
+            QuickAction(title: "Что дальше?", icon: "signpost.right") { ask(ClaudePrompts.next, "Что дальше?") },
+            QuickAction(title: "Обнови about.md", icon: "doc.text") { ask(ClaudePrompts.about, "Обнови about.md") },
+            QuickAction(title: "Обнови spectrack.md", icon: "doc.text.magnifyingglass") { ask(ClaudePrompts.spec, "Обнови spectrack.md", .planning) },
+            QuickAction(title: "Задачи → новый формат", icon: "rectangle.3.group") { ask(ClaudePrompts.restructure, "Привести задачи к новому формату", .planning) },
         ]
     }
 
@@ -140,11 +141,13 @@ struct ProjectDetailView: View {
         let tasks = project.tasks.filter { store.selectedTasks.contains($0.id) }
         return HStack(spacing: 10) {
             Text("Выбрано: \(tasks.count)").font(.callout.weight(.medium))
+            let frozenOnly = !tasks.isEmpty && Freeze.queueable(tasks).isEmpty
             Button {
                 store.enqueue(tasks, project: project)
             } label: { Label("В очередь Claude", systemImage: "play.fill") }
             .buttonStyle(.glassProminent)
-            .help("Параллельно, насколько позволяет очередь")
+            .disabled(frozenOnly)
+            .help(frozenOnly ? Freeze.queueHint : "Параллельно, насколько позволяет очередь; замороженные пропускаются")
             if tasks.count > 1 {
                 Menu {
                     Button("Строго по порядку") { store.enqueue(tasks, project: project, chain: true) }
@@ -166,6 +169,17 @@ struct ProjectDetailView: View {
                         store.selectedTasks.removeAll()
                     }
                 }
+            }
+            .menuStyle(.button)
+            .buttonStyle(.glass)
+            .fixedSize()
+            let freezable = Freeze.targets(tasks, freezing: true), thawable = Freeze.targets(tasks, freezing: false)
+            Menu("Заморозка") {
+                Button(Freeze.freezeTitle) { Task { await store.setFrozen(freezable, true, projectID: project.id) } }
+                    .disabled(freezable.isEmpty)
+                    .help(Freeze.hint(freezing: true, running: tasks.contains { store.jobs.job(forTask: $0.id)?.state == .running }))
+                Button(Freeze.thawTitle) { Task { await store.setFrozen(thawable, false, projectID: project.id) } }
+                    .disabled(thawable.isEmpty)
             }
             .menuStyle(.button)
             .buttonStyle(.glass)
@@ -213,9 +227,11 @@ struct ProjectDetailView: View {
                 VerifyPill(project: project)
                 WorktreePill(project: project)
                 DangerPill(project: project)
+                ChiefTrustPill(project: project)
                 CIFixPill(project: project)
                 DoDPill(project: project)
                 ServerControl(folder: project.url, main: project.url)
+                DeployControl(project: project.url)
             }
             if !project.stack.isEmpty {
                 FlowLayout(spacing: 6) {
@@ -431,11 +447,12 @@ struct TaskColumn: View {
                 Text("\(items.count)").foregroundStyle(.secondary).monospacedDigit()
                 Spacer()
                 if status == .todo && !items.isEmpty {
+                    let open = Freeze.queueable(items)
                     Menu {
-                        Button("Все параллельно") { store.enqueue(items, project: project) }
-                        Button("Волнами по приоритету") { store.enqueue(items, project: project, waves: true) }
+                        Button("Все параллельно") { store.enqueue(open, project: project) }
+                        Button("Волнами по приоритету") { store.enqueue(open, project: project, waves: true) }
                             .help(QueueModeHelp.waves)
-                        Button("Строго по порядку") { store.enqueue(items, project: project, chain: true) }
+                        Button("Строго по порядку") { store.enqueue(open, project: project, chain: true) }
                             .help(QueueModeHelp.strict)
                     } label: { Label("В очередь", systemImage: "play.circle").labelStyle(.titleAndIcon) }
                     .menuStyle(.button)
@@ -443,7 +460,8 @@ struct TaskColumn: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .foregroundStyle(.secondary)
-                    .help("Все показанные задачи «К выполнению» — в очередь Claude")
+                    .disabled(open.isEmpty)
+                    .help(open.isEmpty ? Freeze.queueHint : "Все показанные задачи «К выполнению», кроме замороженных, — в очередь Claude")
                 }
             }
             .padding(.horizontal, 4)
@@ -536,6 +554,7 @@ struct TaskCard: View {
                         .help(task.problems.map(\.message).joined(separator: "\n"))
                 }
             }
+            if task.isFrozen { FrozenBadge() }
             if let job {
                 HStack(spacing: 4) {
                     if job.state == .running { ProgressView().controlSize(.mini) }
@@ -566,6 +585,7 @@ struct TaskCard: View {
         .contentShape(.rect)
         .glassEffect(selected ? .regular.tint(.accentColor.opacity(0.35)).interactive() : .regular.interactive(),
                      in: .rect(cornerRadius: 14))
+        .frozenLook(task.isFrozen, radius: 14)
         .overlay {
             if selected {
                 RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor, lineWidth: 2)
@@ -584,7 +604,19 @@ struct TaskCard: View {
             Button { store.enqueue([task], project: project) } label: {
                 Label("В очередь Claude (фон)", systemImage: "list.bullet.rectangle.portrait")
             }
-            .disabled(job != nil || task.status == .done)
+            .disabled(job != nil || task.status == .done || task.isFrozen)
+            .help(task.isFrozen ? Freeze.queueHint : "")
+            Button { store.leadTask(project: project.url, task: task.url) } label: {
+                Label("Вести с «Главным»", systemImage: "steeringwheel")
+            }
+            .disabled(task.isFrozen || task.status == .done && job == nil)
+            .help(task.isFrozen ? Freeze.queueHint : "Довести до слияния: несделанные depends, очередь, ревью, исправления и конфликты; слияние — по доверию проекта. Push и деплой не делаются")
+            if Freeze.canChange(task) {
+                Button { Task { await store.setFrozen([task], !task.frozenMark, projectID: project.id) } } label: {
+                    Label(Freeze.title(for: [task]), systemImage: "snowflake")
+                }
+                .help(Freeze.hint(freezing: !task.frozenMark, running: job?.state == .running))
+            }
             Button { store.runTaskInTerminal(task, project: project) } label: {
                 Label("Выполнить в Claude Code (терминал)", systemImage: "play.fill")
             }
@@ -714,7 +746,7 @@ struct MilestonesCard: View {
     private func row(_ m: Milestone) -> some View {
         let selected = filter == .named(m.name)
         let pending = project.tasks.filter {
-            $0.milestone == m.name && $0.status != .done && store.jobs.job(forTask: $0.id) == nil
+            $0.milestone == m.name && $0.status != .done && !$0.isFrozen && store.jobs.job(forTask: $0.id) == nil
         }
         return HStack(spacing: 12) {
             Button { filter = selected ? .all : .named(m.name) } label: {
@@ -809,11 +841,14 @@ struct TaskEditor: View {
     @State private var editing = false
     @State private var saving = false
     @State private var failure: String?
+    @State private var leadFailure: String?
     @State private var conflict: TaskMerge.Conflict?
     /// What was to follow the save stopped by `conflict`.
     @State private var afterConflict: () -> Void = {}
     @FocusState private var bodyFocused: Bool
     private var readOnly: Bool { task.folder == .archive }
+    /// As in the file: «Заморозить» of the card writes there at once.
+    private var frozenNow: Bool { (store.project(project.id)?.tasks.first { $0.id == task.id } ?? task).isFrozen }
 
     init(task: TaskItem, project: Project) {
         _task = State(initialValue: task)
@@ -931,6 +966,8 @@ struct TaskEditor: View {
             TaskFilesRow(task: $task, project: project)
                 .disabled(readOnly)
 
+            TaskSessionsRow(task: task, project: project)
+
             ZStack(alignment: .topTrailing) {
                 if editing {
                     TextEditor(text: $task.body)
@@ -984,6 +1021,18 @@ struct TaskEditor: View {
                                 dismiss()
                             }
                         }
+                        .disabled(frozenNow)
+                        .help(frozenNow ? Freeze.queueHint : "")
+                        Button("Вести с «Главным»") {
+                            save {
+                                Task {
+                                    // Shown here: the alert of the main window isn't seen over the sheet.
+                                    if let why = await store.leadTask(project: project.url, task: task.url) { leadFailure = why } else { dismiss() }
+                                }
+                            }
+                        }
+                        .disabled(frozenNow)
+                        .help(frozenNow ? Freeze.queueHint : "Довести до слияния: несделанные depends, очередь, ревью, исправления и конфликты; слияние — по доверию проекта. Push и деплой не делаются")
                         Button("Выполнить в терминале") {
                             save {
                                 store.runTaskInTerminal(task, project: project)
@@ -1023,6 +1072,9 @@ struct TaskEditor: View {
         .alert("Не сохранено", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }), presenting: failure) { _ in
             Button("OK", role: .cancel) {}
         } message: { Text("\($0)\n\nВведённое осталось в окне.") }
+        .alert("Задачу не удалось вести с «Главным»", isPresented: Binding(get: { leadFailure != nil }, set: { if !$0 { leadFailure = nil } }), presenting: leadFailure) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { Text($0) }
         .alert("Файл задачи изменился", isPresented: Binding(get: { conflict != nil }, set: { if !$0 { conflict = nil } }), presenting: conflict) { c in
             Button("Записать моё", role: .destructive) {
                 // Against the version that clashed: a still newer one is checked again.
@@ -1106,7 +1158,7 @@ struct VerifyPill: View {
                 HStack {
                     Button("Подобрать с Claude") {
                         editing = false
-                        store.askClaude(project, prompt: "Посмотри проект и определи одну быструю команду проверки (сборка/типы/тесты, до ~2 минут), которую можно запускать без интерактива. Запиши её в frontmatter about.md полем `verify: <команда>` (не меняя остальное). Если проверки нет — так и скажи.", label: "Подобрать команду проверки")
+                        store.askClaude(project, prompt: "По about.md, spectrack.md, задачам и git_log определи одну быструю команду проверки (сборка/типы/тесты, до ~2 минут), которую можно запускать без интерактива. Сам её не записывай: verify в about.md меняет только человек — назови команду одной строкой, он вставит её в «Проверка после задач». Если проверки не видно — так и скажи.", label: "Подобрать команду проверки")
                     }
                     Spacer()
                     Button("Сохранить", action: save).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)

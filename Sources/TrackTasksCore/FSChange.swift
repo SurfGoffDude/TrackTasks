@@ -18,10 +18,14 @@ public struct FSChange: Equatable, Sendable {
     ///   - skipExempt: project paths that themselves contain a skip-dir segment.
     ///   - skipDirs: build / dependency folder names to ignore (node_modules, build…).
     ///   - ignoredFolders: folder names under the root that are never projects.
+    ///   - isDumps: `sessions/` of the project at this path is ours: nothing in it matters to the app.
     public static func classify(_ events: [FileWatcher.Event], projects: [String: String],
                                 rootReal: String, skipExempt: [String],
-                                skipDirs: Set<String>, ignoredFolders: Set<String>) -> FSChange {
+                                skipDirs: Set<String>, ignoredFolders: Set<String>,
+                                isDumps: (String) -> Bool = { _ in false }) -> FSChange {
         var c = FSChange()
+        // Looked up once per project in a batch.
+        var dumps: [String: Bool] = [:]
         for e in events {
             var path = e.path
             while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
@@ -51,6 +55,12 @@ public struct FSChange: Equatable, Sendable {
                     if parts.count <= 2 && (e.isDir || e.mustRescan) && (e.isCreateRemoveRename || e.mustRescan) { c.structure = true }
                 }
                 continue
+            }
+            let sessions = dir + "/" + SessionDumpFolder.name
+            if path == sessions || path.hasPrefix(sessions + "/") {
+                let ours = dumps[dir] ?? isDumps(dir)
+                dumps[dir] = ours
+                if ours { continue }
             }
             if e.mustRescan { c.tasks.insert(id); c.git.insert(id); continue }
             if path == dir {

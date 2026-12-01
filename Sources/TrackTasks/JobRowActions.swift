@@ -130,6 +130,7 @@ extension JobRow {
         case .snapshot: store.snapshotJob = job
         case .openProject: if let pid = job.projectID { store.selectedID = pid }
         case .discard: q.discard(job)
+        case .lead: if let t = job.taskPath { store.leadTask(project: URL(fileURLWithPath: job.projectID ?? job.cwd.path), task: URL(fileURLWithPath: t)) }
         }
     }
 

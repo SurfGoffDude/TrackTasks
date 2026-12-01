@@ -13,7 +13,7 @@ import WebKit
         dir = URL(fileURLWithPath: TaskRepos.canonical(FileManager.default.temporaryDirectory)).appendingPathComponent("tt-preview-\(UUID().uuidString)")
         main = dir.appendingPathComponent("app")
         try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
-        for a in [["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"], ["config", "commit.gpgsign", "false"]] { _ = Worktrees.git(a, in: main) }
+        for a in [["init", "-q", "-b", "main", TestGit.template]] { _ = Worktrees.git(a, in: main) }
         try "1".write(to: main.appendingPathComponent("f.txt"), atomically: true, encoding: .utf8)
         for a in [["add", "-A"], ["commit", "-q", "-m", "base"]] { _ = Worktrees.git(a, in: main) }
     }
@@ -220,10 +220,13 @@ import WebKit
         try await Task.sleep(for: .milliseconds(300))
         #expect(p.web?.url?.port == own.port || p.web?.url == nil)
         // Schemes.
+        let shown = p.document
         for s in ["file:///etc/hosts", "data:text/html,x"] {
             _ = p.web?.load(URLRequest(url: URL(string: s)!))
             try await Task.sleep(for: .milliseconds(200))
-            #expect(p.web?.url?.scheme != "file" && p.web?.url?.scheme != "data")
+            // Until the policy has answered, `url` is the address asked for; it must never become the document.
+            try await until { p.web?.url?.scheme != "file" && p.web?.url?.scheme != "data" }
+            #expect(p.document == shown)
         }
         _ = p.web?.load(URLRequest(url: URL(string: base + "/frame")!))
         try await loaded(p, "/frame")

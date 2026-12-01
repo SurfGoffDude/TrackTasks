@@ -17,8 +17,45 @@ struct ClaudeArgsTests {
     }
 
     @Test func permissions() {
-        #expect(ClaudeArgs.permissions(bypass: true) == ["--dangerously-skip-permissions"])
-        #expect(ClaudeArgs.permissions(bypass: false) == ["--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio"])
+        #expect(ClaudeArgs.permissions(.bypass) == ["--dangerously-skip-permissions"])
+        #expect(ClaudeArgs.permissions(.ask) == ["--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio"])
+        #expect(ClaudeArgs.permissions(.auto) == ["--permission-mode", "auto", "--permission-prompt-tool", "stdio"])
+        #expect(ClaudeArgs.run(systemPrompt: "", model: "", allowedTools: [], permissionMode: .auto).joined(separator: " ")
+            .contains("--permission-mode auto --permission-prompt-tool stdio"))
+    }
+
+    @Test func restrictedAddsOnlyItsFlags() {
+        let base = ClaudeArgs.run(systemPrompt: "s", model: "", allowedTools: ["Read"], tools: ["Read", "Bash"])
+        let r = ClaudeArgs.run(systemPrompt: "s", model: "", allowedTools: ["Read"], tools: ["Read", "Bash"], restricted: true)
+        #expect(!base.contains("--restricted") && !base.contains("--settings"))
+        #expect(r == base + ClaudeArgs.restriction)
+        #expect(ClaudeArgs.restriction.first == "--restricted" && ClaudeArgs.restriction.contains(#"{"permissions":{"ask":["Bash"]}}"#))
+        let fork = ClaudeArgs.run(systemPrompt: "s", model: "", allowedTools: [], resume: "a", fork: true, resumeAt: "u", restricted: true)
+        #expect(fork.contains("--resume-session-at") && fork.contains("--restricted"))
+    }
+
+    @Test func chiefHasOnlyTheChannel() throws {
+        let a = ClaudeArgs.chief(ChiefChannel(), systemPrompt: "s", model: "haiku", resume: "r")
+        func value(_ f: String) -> String? { a.firstIndex(of: f).map { a[$0 + 1] } }
+        #expect(a.filter { $0 == "--tools" }.count == 1 && value("--tools") == "")
+        #expect(a.filter { $0 == "--allowedTools" }.count == 1 && value("--allowedTools") == "mcp__tracktasks__ping")
+        #expect(a.contains("--strict-mcp-config") && a.filter { $0 == "--mcp-config" }.count == 1)
+        let config = try #require(value("--mcp-config"))
+        // The whole value is fixed: there is no room for a secret or another server.
+        #expect(config == #"{"mcpServers":{"tracktasks":{"type":"sdk","name":"tracktasks"}}}"#)
+        #expect(a.filter { $0.contains("mcpServers") }.count == 1)
+        #expect(a.filter { $0 == "--setting-sources" }.count == 1 && value("--setting-sources") == "")
+        #expect(a.contains("--disable-slash-commands") && value("--permission-mode") == "acceptEdits")
+        #expect(!a.contains("--dangerously-skip-permissions") && !a.contains("--add-dir") && !a.contains("--settings"))
+    }
+
+    @Test func otherRunsHaveNoChannel() {
+        for isolated in [false, true] {
+            for restricted in [false, true] {
+                let a = ClaudeArgs.run(systemPrompt: "", model: "", allowedTools: ["Read"], isolated: isolated, restricted: restricted)
+                #expect(!a.contains { $0.contains(ChiefChannel.server) || $0.contains(#""sdk""#) })
+            }
+        }
     }
 
     @Test func noToolsIsEmptyValue() {
@@ -27,6 +64,20 @@ struct ClaudeArgsTests {
 
     @Test func toolsAreCommaSeparated() {
         #expect(ClaudeArgs.tools(["Read", "Grep"]) == ["--tools", "Read,Grep"])
+    }
+
+    /// MCP servers of «Файлы» don't touch the code chat, the background runs of the queue and the restriction itself.
+    @Test func codeAndQueueArgumentsUnchanged() {
+        #expect(ClaudeArgs.isolation == ["--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
+                                         "--setting-sources", "project,local", "--disable-slash-commands"])
+        #expect(ClaudeArgs.restriction == ["--restricted", "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
+                                           "--settings", #"{"permissions":{"ask":["Bash"]}}"#])
+        #expect(ClaudeArgs.restriction(mcp: "/tmp/c.json") == ["--restricted", "--strict-mcp-config", "--mcp-config", "/tmp/c.json",
+                                                               "--settings", #"{"permissions":{"ask":["Bash"]}}"#])
+        #expect(ClaudeArgs.run(systemPrompt: "s", model: "m", allowedTools: ["Read", "Edit"], isolated: true)
+            == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--permission-mode", "acceptEdits", "--permission-prompt-tool", "stdio",
+                "--allowedTools", "Read,Edit", "--append-system-prompt", "s", "--model", "m"] + ClaudeArgs.isolation)
     }
 
     @Test func isolationDisablesUserMCPAndSettings() {

@@ -241,17 +241,17 @@ import TrackTasksCore
         #expect(j.replies.first?.answer == "готово")
     }
 
-    /// A refused resume of the task's session isn't a missing session: no new one is started.
+    /// The fix waits and goes on in its own session; a refused resume isn't a missing session: no new one is started.
     @Test func fixDoesNotStartANewSession() {
         let q = queue(), j = job()
         q.add(j)
         a.runs[0].finish()
         j.review = "замечание"
         q.requestFix(j)
-        refuse(1, reset: reset, turns: 0)
-        #expect(a.runs.count == 2)
+        refuse(1, reset: reset, session: "s2", turns: 0)
+        #expect(a.runs.count == 2 && a.runs[1].request?.resume == nil)
         pass(q)
-        #expect(a.runs.count == 3 && a.runs[2].request?.resume == "s1")
+        #expect(a.runs.count == 3 && a.runs[2].request?.resume == "s2")
         // Not even after the retry couldn't resume.
         a.runs[2].finish { $0.isError = true; $0.turns = 0; $0.resultText = "no conversation" }
         #expect(a.runs.count == 3)

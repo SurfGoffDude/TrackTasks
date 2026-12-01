@@ -60,6 +60,10 @@ extension JobQueue {
         return childBusy(job)
     }
 
+    private func mergeBusy(_ job: Job) -> String? {
+        !job.worktreeBusy && !childBlocksMerge(job) ? nil : busy(job)
+    }
+
     private func childBusy(_ job: Job) -> String? {
         guard hasActiveChild(job) else { return nil }
         return Terminals.shared.claudeRunning(job.home) ? "в терминале карточки открыт Claude" : "идёт ответ, ревью или исправление"
@@ -149,7 +153,7 @@ extension JobQueue {
                 if job.awaitsMerge, !job.members.contains(where: { $0.mergePhase != nil }) {
                     o[.mergeAll] = JobOffer("Слить все", icon: "arrow.triangle.merge",
                                             help: "Репозитории задачи сливаются по очереди, каждый отдельно: сбой одного не откатывает остальные",
-                                            blocked: busy(job) ?? (job.pipelineOpen ? waitsForPipeline : nil))
+                                            blocked: mergeBusy(job) ?? (job.pipelineOpen ? waitsForPipeline : nil))
                 }
             } else {
                 o.merge(branchOffers(job)) { a, _ in a }
@@ -162,6 +166,12 @@ extension JobQueue {
         }
         if !job.isActive, job.sessionID != nil || !job.log.isEmpty {
             o[.snapshot] = JobOffer("Снимок задачи…", icon: "square.and.arrow.up", help: "Разговор в markdown без ключей и домашних путей")
+        }
+        // Not for a run an open errand already follows.
+        if job.kind == .runTask, job.parentID == nil, job.taskPath != nil, job.isActive || job.state == .done && job.awaitsMerge,
+           !chiefErrands().list.contains(where: { $0.state.isOpen && $0.owns(job.id) }) {
+            o[.lead] = JobOffer("Вести с «Главным»", icon: "steeringwheel",
+                                help: "Довести до слияния: ревью, исправления и конфликты — автопилот; слияние — по доверию проекта, иначе тебе. Push и деплой не делаются")
         }
         if job.projectID != nil { o[.openProject] = JobOffer("Открыть проект", icon: "arrow.right.circle") }
         return o
@@ -197,7 +207,8 @@ extension JobQueue {
         } else if m.committed && !m.hasLivePR && !m.merged {
             o[.merge] = JobOffer(red ? "Проверить снова" : "Слить", icon: "arrow.triangle.merge",
                                  help: red ? "Повторить проверку вместе с основной веткой; если пройдёт — ветка сольётся"
-                                     : "Влить основную ветку в \(w.branch), проверить там и слить проверенное в текущую ветку проекта", blocked: blocked)
+                                     : "Влить основную ветку в \(w.branch), проверить там и слить проверенное в текущую ветку проекта",
+                                 blocked: mergeBusy(m) ?? (m.pipelineOpen ? waitsForPipeline : nil))
         }
         return o
     }

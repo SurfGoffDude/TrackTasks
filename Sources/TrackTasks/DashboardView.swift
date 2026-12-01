@@ -53,9 +53,7 @@ struct DashboardView: View {
             }
         }
         .inspector(isPresented: $store.showClaude) {
-            ClaudePanel(session: store.globalSession(),
-                        intro: "Claude видит список всех проектов: сводка, что забросил, где незакоммиченное.",
-                        actions: globalActions) { ChatTasks.markdown(store.projects.filter { $0.status != .archived }.map { ($0.displayName, $0.tasks) }) }
+            SidebarChat(project: nil, legacy: { [store] in store.globalSession() }, actions: globalActions)
                 .inspectorColumnWidth(min: 340, ideal: 420, max: 600)
         }
     }
@@ -137,6 +135,7 @@ struct DashboardView: View {
                             HStack(spacing: 10) {
                                 Image(systemName: TaskStatus.doing.icon).foregroundStyle(.blue)
                                 Text(item.task.title).lineLimit(1)
+                                if item.task.isFrozen { FrozenBadge() }
                                 if store.jobs.job(forTask: item.task.id) != nil {
                                     Image(systemName: "sparkles").foregroundStyle(.orange).help("Claude работает")
                                 }
